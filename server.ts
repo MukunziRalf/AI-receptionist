@@ -85,6 +85,31 @@ async function startServer() {
     res.json({ ok: true, timestamp: Date.now() });
   });
 
+  app.get('/api/python-bundle', (_req: Request, res: Response) => {
+    const baseDir = path.resolve(process.cwd(), 'python_backend');
+    const relFiles = [
+      'main.py',
+      'a2f_client.py',
+      'rag_hotel.py',
+      'proto/audio2face.proto',
+      'requirements.txt',
+      '.env.example',
+      'Dockerfile',
+      'README.md',
+    ];
+    const files: Array<{ path: string; content: string }> = [];
+    for (const rel of relFiles) {
+      const fullPath = path.join(baseDir, rel);
+      if (fs.existsSync(fullPath)) {
+        files.push({
+          path: `python_backend/${rel}`,
+          content: fs.readFileSync(fullPath, 'utf-8'),
+        });
+      }
+    }
+    res.json({ files });
+  });
+
 function extractApiErrorInfo(error: unknown): { status: number; message: string; code?: string } {
   const raw = error instanceof Error ? error.message : String(error || 'Unknown AI error');
   let status = 500;

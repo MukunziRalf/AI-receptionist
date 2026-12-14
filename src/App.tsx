@@ -1,18 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  CalendarCheck2,
-  Globe,
-  Maximize2,
-  Mic,
-  MicOff,
-  Minimize2,
-  Send,
-  Shield,
-  Trash2,
-  Volume2,
-  VolumeX,
-} from 'lucide-react';
-import {
   PERSONALITY_PRESETS,
   SUPPORTED_LANGUAGES,
   type CompanionMessage,
@@ -66,26 +53,19 @@ import {
 } from './utils/ragKnowledgeBase';
 import {
   parseAndStripEmotionTag,
+  sampleVisemeAtProgress,
   textToVisemeTimeline,
   type ReceptionistEmotionTag,
   type VisemeCode,
 } from './utils/visemeEngine';
-import { ThreeHumanAvatarStage } from './components/ThreeHumanAvatarStage';
-import { EmotionTrackerPanel } from './components/EmotionTrackerPanel';
-import { PersonalityPanel } from './components/PersonalityPanel';
-import { OfflineVoicePanel } from './components/OfflineVoicePanel';
-import { HardwarePipelinePanel } from './components/HardwarePipelinePanel';
-import { KnowledgeRagPanel } from './components/KnowledgeRagPanel';
-import { ReservationsPanel } from './components/ReservationsPanel';
-
-type InspectorTab =
-  | 'dialogue'
-  | 'bookings'
-  | 'knowledge'
-  | 'emotion'
-  | 'personality'
-  | 'privacy'
-  | 'pipeline';
+import {
+  visemeAndEmotionToArkit,
+  type ArkitBlendshapeFrame,
+} from './utils/arkitBlendshapes';
+import type { PythonBackendHealth } from './components/Audio2FacePanel';
+import { CustomerDeskView } from './components/CustomerDeskView';
+import { StaffAdminConsole, type StaffSection } from './components/StaffAdminConsole';
+import { StaffPinModal } from './components/StaffPinModal';
 
 const STORAGE_KEYS = {
   personality: 'lumen_companion_personality_v1',
@@ -95,6 +75,7 @@ const STORAGE_KEYS = {
   settings: 'lumen_companion_settings_v1',
   business: 'lumen_companion_business_rag_v1',
   reservations: 'lumen_hotel_reservations_v1',
+  security: 'lumen_staff_security_v1',
 };
 
 const DEFAULT_PERSONALITY: PersonalityTraits = {
@@ -131,7 +112,24 @@ function loadJson<T>(key: string, fallback: T): T {
 }
 
 export default function App() {
-  const [activeTab, setActiveTab] = useState<InspectorTab>('dialogue');
+  const [viewMode, setViewMode] = useState<'customer' | 'admin'>(() =>
+    typeof window !== 'undefined' && window.location.pathname.startsWith('/admin')
+      ? 'admin'
+      : 'customer'
+  );
+  const [staffSection, setStaffSection] = useState<StaffSection>('bookings');
+  const savedSecurity = loadJson<{ pinEnabled: boolean; pinCode: string }>(
+    STORAGE_KEYS.security,
+    { pinEnabled: false, pinCode: '1234' }
+  );
+  const [staffPinEnabled, setStaffPinEnabled] = useState<boolean>(savedSecurity.pinEnabled);
+  const [staffPinCode, setStaffPinCode] = useState<string>(savedSecurity.pinCode || '1234');
+  const [staffUnlocked, setStaffUnlocked] = useState<boolean>(!savedSecurity.pinEnabled);
+  const [showPinModal, setShowPinModal] = useState<boolean>(() =>
+    typeof window !== 'undefined' &&
+    window.location.pathname.startsWith('/admin') &&
+    savedSecurity.pinEnabled
+  );
 
   const [personality, setPersonality] = useState<PersonalityTraits>(() => {
     const loaded = loadJson<PersonalityTraits>(STORAGE_KEYS.personality, DEFAULT_PERSONALITY);
@@ -198,7 +196,6 @@ export default function App() {
   const [voiceEngine, setVoiceEngine] = useState<VoiceOutputEngine>(savedSettings.voiceEngine);
   const [autoSpeak, setAutoSpeak] = useState<boolean>(savedSettings.autoSpeak);
   const [ragEnabled, setRagEnabled] = useState<boolean>(savedSettings.ragEnabled ?? true);
-  const [isKioskMode, setIsKioskMode] = useState<boolean>(false);
 
   const [businessProfile, setBusinessProfile] = useState<BusinessProfile>(() => {
     const fallbackBase = BUSINESS_PROFILES[0];
@@ -243,7 +240,6 @@ export default function App() {
   >('idle');
   const [prosody, setProsody] = useState<ProsodyMetrics>(DEFAULT_PROSODY);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
-  const [isQuotaError, setIsQuotaError] = useState<boolean>(false);
   const [lastMatchedCommand, setLastMatchedCommand] = useState<string | null>(null);
 
   const [pipelineStage, setPipelineStage] = useState<PipelineStage>('idle');
@@ -263,10 +259,30 @@ export default function App() {
   const [serialConnected, setSerialConnected] = useState<boolean>(false);
   const [serialError, setSerialError] = useState<string | null>(null);
 
+  // Custom Python + NVIDIA Audio2Face + MetaHuman LiveLink bridge state
+  const [pythonServerUrl, setPythonServerUrl] = useState<string>('http://localhost:8000');
+  const [usePythonPipeline, setUsePythonPipeline] = useState<boolean>(false);
+  const [isConnectingPython, setIsConnectingPython] = useState<boolean>(false);
+  const [pythonStatus, setPythonStatus] = useState<PythonBackendHealth>({
+    connected: false,
+    error: null,
+  });
+  const [externalArkitFrame, setExternalArkitFrame] = useState<Record<string, number> | null>(null);
+  const [a2fLastMode, setA2fLastMode] = useState<string | null>(null);
+  const [arkitTelemetry, setArkitTelemetry] = useState<ArkitBlendshapeFrame>(() =>
+    visemeAndEmotionToArkit({ jawOpen: 0, mouthWidth: 1 }, 'SMILE', false, 0)
+  );
+  const pythonWsRef = useRef<WebSocket | null>(null);
+
+  // Hyper3D ChatAvatar (.glb / .gltf / .fbx / .zip) custom 3D mesh state
+  const [customAvatarFiles, setCustomAvatarFiles] = useState<File[] | null>(null);
+  const [customAvatarName, setCustomAvatarName] = useState<string | null>(null);
+  const [customAvatarMorphCount, setCustomAvatarMorphCount] = useState<number>(0);
+  const [customAvatarError, setCustomAvatarError] = useState<string | null>(null);
+
   const micPipelineRef = useRef<LocalAudioPipeline | null>(null);
   const speechHandleRef = useRef<SpeechRecognitionHandle | null>(null);
   const audioPlayerRef = useRef<HTMLAudioElement | null>(null);
-  const chatScrollRef = useRef<HTMLDivElement>(null);
   const lastProsodyReadingAt = useRef<number>(0);
   const servoControllerRef = useRef<HardwareServoController>(new HardwareServoController());
   const speechTurnStartedAt = useRef<number>(Date.now());
@@ -322,12 +338,30 @@ export default function App() {
     localStorage.setItem(STORAGE_KEYS.reservations, JSON.stringify(reservations));
   }, [reservations]);
 
-  // Auto-scroll conversation log
   useEffect(() => {
-    if (chatScrollRef.current) {
-      chatScrollRef.current.scrollTop = chatScrollRef.current.scrollHeight;
-    }
-  }, [messages, isThinking]);
+    localStorage.setItem(
+      STORAGE_KEYS.security,
+      JSON.stringify({ pinEnabled: staffPinEnabled, pinCode: staffPinCode })
+    );
+  }, [staffPinEnabled, staffPinCode]);
+
+  // Sync browser back/forward navigation between / (Customer) and /admin (Staff)
+  useEffect(() => {
+    const onPopState = () => {
+      const nextIsAdmin = window.location.pathname.startsWith('/admin');
+      if (nextIsAdmin) {
+        if (staffPinEnabled && !staffUnlocked) {
+          setShowPinModal(true);
+        } else {
+          setViewMode('admin');
+        }
+      } else {
+        setViewMode('customer');
+      }
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, [staffPinEnabled, staffUnlocked]);
 
   // Reset transient movement back to gentle idle after cue completes
   const triggerMovement = useCallback((cue: MovementCue) => {
@@ -339,7 +373,7 @@ export default function App() {
     }
   }, []);
 
-  // Live 25Hz Kinematic Loop + Optional Web Serial Hardware Streaming
+  // Live 25Hz Kinematic + ARKit Blendshape Telemetry Loop
   useEffect(() => {
     let phase = 0;
     const interval = window.setInterval(() => {
@@ -355,9 +389,50 @@ export default function App() {
       if (servoControllerRef.current.isConnected()) {
         void servoControllerRef.current.sendFrame(frame);
       }
+
+      if (externalArkitFrame) {
+        setArkitTelemetry({
+          JawOpen: externalArkitFrame.JawOpen ?? 0,
+          MouthFunnel: externalArkitFrame.MouthFunnel ?? 0,
+          MouthPucker: externalArkitFrame.MouthPucker ?? 0,
+          MouthSmileLeft: externalArkitFrame.MouthSmileLeft ?? 0,
+          MouthSmileRight: externalArkitFrame.MouthSmileRight ?? 0,
+          MouthFrownLeft: externalArkitFrame.MouthFrownLeft ?? 0,
+          MouthFrownRight: externalArkitFrame.MouthFrownRight ?? 0,
+          BrowInnerUp: externalArkitFrame.BrowInnerUp ?? 0,
+          BrowOuterUpLeft: externalArkitFrame.BrowOuterUpLeft ?? 0,
+          CheekSquintLeft: externalArkitFrame.CheekSquintLeft ?? 0,
+          EyeBlinkLeft: externalArkitFrame.EyeBlinkLeft ?? 0,
+          EyeBlinkRight: externalArkitFrame.EyeBlinkRight ?? 0,
+        });
+      } else {
+        const elapsedSpeech = Date.now() - speechStartedAt;
+        const progress01 =
+          speechDurationMs > 0 ? (elapsedSpeech % speechDurationMs) / speechDurationMs : 0;
+        const viseme = sampleVisemeAtProgress(visemeTimeline, progress01, isSpeaking);
+        const blink = (phase % 14) > 13.6 ? 0.95 : 0;
+        setArkitTelemetry(visemeAndEmotionToArkit(viseme, emotionTag, isSpeaking, blink));
+      }
     }, 40);
     return () => window.clearInterval(interval);
-  }, [expression, movement, isSpeaking, personality.expressiveness]);
+  }, [
+    expression,
+    movement,
+    isSpeaking,
+    personality.expressiveness,
+    externalArkitFrame,
+    speechStartedAt,
+    speechDurationMs,
+    visemeTimeline,
+    emotionTag,
+  ]);
+
+  // Clean up Python Audio2Face WebSocket on unmount
+  useEffect(() => {
+    return () => {
+      pythonWsRef.current?.close();
+    };
+  }, []);
 
   const speakResponse = useCallback(
     async (text: string, langCode: string) => {
@@ -557,7 +632,93 @@ export default function App() {
           setLastRetrieved(retrievedChunks);
         }
 
-        if (processingMode === 'offline') {
+        if (usePythonPipeline && pythonStatus.connected) {
+          const base = pythonServerUrl.replace(/\/+$/, '');
+          const pyRes = await fetch(`${base}/api/python/pipeline`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              message: text,
+              targetLanguage,
+              history: messages.slice(-8).map((m) => ({
+                role: m.role,
+                text: m.text,
+              })),
+              generateVoice: autoSpeak,
+              streamToAudio2Face: true,
+            }),
+          });
+          const pyData = await pyRes.json();
+          if (!pyRes.ok) {
+            throw new Error(pyData.detail || pyData.error || 'Python backend request failed');
+          }
+
+          setTimings((prev) => ({
+            ...prev,
+            llmLastMs: Math.round(performance.now() - llmStart),
+          }));
+
+          const parsedReply = parseAndStripEmotionTag(String(pyData.reply || ''));
+          let finalReply = parsedReply.cleanText;
+
+          if (pyData.reservationBooking?.shouldBook) {
+            const booked = commitReservationFromDraft(pyData.reservationBooking, 'ai_receptionist');
+            if (booked) {
+              finalReply = `${finalReply} Confirmation code: ${booked.confirmationCode} (Estimated total: $${booked.totalEstimate} for ${booked.nights} ${booked.nights === 1 ? 'night' : 'nights'}).`;
+            }
+          }
+
+          const resolvedTag = (pyData.emotionTag as ReceptionistEmotionTag) || parsedReply.tag;
+          setEmotionTag(
+            ['SMILE', 'EMPATHETIC', 'SURPRISED', 'NEUTRAL'].includes(resolvedTag)
+              ? resolvedTag
+              : 'SMILE'
+          );
+
+          if (pyData.audio2face?.mode) {
+            setA2fLastMode(String(pyData.audio2face.mode));
+          }
+
+          const companionMsg: CompanionMessage = {
+            id: `bot-${Date.now()}`,
+            role: 'companion',
+            text: finalReply,
+            languageCode: pyData.detectedLanguage || 'en',
+            timestamp: Date.now(),
+            expression: resolvedTag === 'EMPATHETIC' ? 'empathetic' : 'happy',
+            movement: 'nod',
+            processingSource: 'cloud_gemini',
+          };
+
+          setMessages((prev) => [...prev, companionMsg]);
+          setExpression(companionMsg.expression || 'happy');
+          triggerMovement('nod');
+
+          if (pyData.audioBase64 && autoSpeak) {
+            if (audioPlayerRef.current) {
+              audioPlayerRef.current.pause();
+            }
+            const audio = new Audio(`data:audio/wav;base64,${pyData.audioBase64}`);
+            audioPlayerRef.current = audio;
+            setPipelineStage('output_servo');
+            setIsSpeaking(true);
+            setSpeechStartedAt(Date.now());
+            setVisemeTimeline(textToVisemeTimeline(finalReply));
+            audio.onloadedmetadata = () => {
+              if (audio.duration && Number.isFinite(audio.duration)) {
+                setSpeechDurationMs(Math.round(audio.duration * 1000));
+              }
+            };
+            audio.onended = () => {
+              setIsSpeaking(false);
+              setExternalArkitFrame(null);
+              setPipelineStage(isMicActive && continuousLoop ? 'input_stt' : 'idle');
+            };
+            await audio.play();
+          } else {
+            void speakResponse(finalReply, companionMsg.languageCode);
+          }
+        } else if (processingMode === 'offline') {
           const localResult = ragEnabled
             ? generateLocalRagReply(
                 text,
@@ -647,8 +808,50 @@ export default function App() {
 
           const data = await response.json();
           if (!response.ok) {
+            // Seamless automatic failover to local hotel receptionist RAG if cloud quota is hit
             if (response.status === 429 || data.code === 'QUOTA_EXHAUSTED') {
-              setIsQuotaError(true);
+              const fallbackResult = ragEnabled
+                ? generateLocalRagReply(
+                    text,
+                    businessProfile.companyName,
+                    retrievedChunks,
+                    targetLanguage,
+                    activeHotelRooms
+                  )
+                : generateLocalOfflineReply(text, targetLanguage, personality, localEmo);
+
+              let fallbackText = fallbackResult.reply;
+              if (fallbackResult.reservationBooking?.shouldBook) {
+                const booked = commitReservationFromDraft(
+                  fallbackResult.reservationBooking,
+                  'ai_receptionist'
+                );
+                if (booked) {
+                  fallbackText = `${fallbackText} Confirmation code: ${booked.confirmationCode} (estimated total $${booked.totalEstimate} for ${booked.nights} ${booked.nights === 1 ? 'night' : 'nights'}).`;
+                }
+              }
+
+              const nextTag: ReceptionistEmotionTag =
+                fallbackResult.emotionTag ??
+                (fallbackResult.robotExpression === 'empathetic' ? 'EMPATHETIC' : 'SMILE');
+              setEmotionTag(nextTag);
+
+              const companionMsg: CompanionMessage = {
+                id: `bot-${Date.now()}`,
+                role: 'companion',
+                text: fallbackText,
+                languageCode: fallbackResult.detectedLanguage,
+                timestamp: Date.now(),
+                expression: fallbackResult.robotExpression,
+                movement: fallbackResult.movementCue,
+                processingSource: 'local_offline',
+              };
+
+              setMessages((prev) => [...prev, companionMsg]);
+              setExpression(fallbackResult.robotExpression);
+              triggerMovement(fallbackResult.movementCue);
+              void speakResponse(fallbackText, fallbackResult.detectedLanguage);
+              return;
             }
             const rawErr = String(data.error || `Server error (${response.status})`);
             if (rawErr.trim().startsWith('{')) {
@@ -661,7 +864,6 @@ export default function App() {
             }
             throw new Error(rawErr);
           }
-          setIsQuotaError(false);
 
           setTimings((prev) => ({
             ...prev,
@@ -758,7 +960,9 @@ export default function App() {
       } else if (cmd.action === 'joke') {
         void sendMessage('What time is check-in and breakfast?');
       } else if (cmd.action === 'emotion_check') {
-        setActiveTab('emotion');
+        if (viewMode === 'admin') {
+          setStaffSection('telemetry');
+        }
         setExpression('curious');
         triggerMovement('tilt_right');
         void speakResponse(
@@ -767,7 +971,7 @@ export default function App() {
         );
       }
     },
-    [sendMessage, triggerMovement, speakResponse, currentEmotion, targetLanguage]
+    [sendMessage, triggerMovement, speakResponse, currentEmotion, targetLanguage, viewMode]
   );
 
   // Refs to avoid stale closures inside audio pipeline callbacks
@@ -1081,7 +1285,135 @@ export default function App() {
     setEmotionTag('SMILE');
     setExpression('happy');
     triggerMovement('nod');
+
+    if (pythonStatus.connected) {
+      const base = pythonServerUrl.replace(/\/+$/, '');
+      try {
+        await fetch(`${base}/api/python/hotel/sync`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            hotelName: fields.hotelName.trim() || 'Hotel Front Desk',
+            receptionistTitle: receptionistTitle.trim() || 'Hotel Receptionist & Concierge',
+            rawDocument: compiledDoc,
+            rooms: fields.rooms,
+          }),
+        });
+      } catch {
+        // Non-blocking sync attempt
+      }
+    }
   };
+
+  const handleDisconnectPython = () => {
+    pythonWsRef.current?.close();
+    pythonWsRef.current = null;
+    setExternalArkitFrame(null);
+    setUsePythonPipeline(false);
+    setPythonStatus({ connected: false, error: null });
+  };
+
+  const handleConnectAndSyncPython = async () => {
+    const base = pythonServerUrl.replace(/\/+$/, '');
+    setIsConnectingPython(true);
+    setPythonStatus((prev) => ({ ...prev, error: null }));
+    try {
+      const healthRes = await fetch(`${base}/health`);
+      if (!healthRes.ok) {
+        throw new Error(`Python backend returned HTTP ${healthRes.status}`);
+      }
+      const healthData = await healthRes.json();
+
+      const syncRes = await fetch(`${base}/api/python/hotel/sync`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          hotelName: businessProfile.companyName,
+          receptionistTitle: businessProfile.receptionistTitle,
+          rawDocument: businessProfile.rawDocument,
+          rooms: activeHotelRooms,
+        }),
+      });
+      const syncData = syncRes.ok ? await syncRes.json() : {};
+
+      // Connect WebSocket for live ARKit 52-blendshape frames from Audio2Face
+      pythonWsRef.current?.close();
+      const wsUrl = base.replace(/^http/i, 'ws') + '/ws/audio2face';
+      try {
+        const ws = new WebSocket(wsUrl);
+        ws.onmessage = (evt) => {
+          try {
+            const msg = JSON.parse(evt.data) as {
+              type?: string;
+              weights?: Record<string, number>;
+            };
+            if (msg.type === 'arkit_frame' && msg.weights) {
+              setExternalArkitFrame(msg.weights);
+            }
+          } catch {
+            // Ignore malformed ws frame
+          }
+        };
+        ws.onclose = () => {
+          setExternalArkitFrame(null);
+        };
+        pythonWsRef.current = ws;
+      } catch {
+        // WebSocket optional
+      }
+
+      setPythonStatus({
+        connected: true,
+        whisperModel: healthData.whisperModel,
+        llmProvider: healthData.llmProvider,
+        elevenLabsConfigured: healthData.elevenLabsConfigured,
+        audio2FaceReachable: healthData.audio2FaceReachable,
+        audio2FaceTarget: healthData.audio2FaceTarget,
+        liveLinkTarget: healthData.liveLinkTarget,
+        liveLinkSubject: healthData.liveLinkSubject,
+        indexedChunks: syncData.indexedChunks ?? healthData.indexedChunks,
+        error: null,
+      });
+      setUsePythonPipeline(true);
+    } catch (err: unknown) {
+      setPythonStatus({
+        connected: false,
+        error:
+          err instanceof Error
+            ? `Could not reach Python backend at ${base} (${err.message}). Start it locally with "uvicorn main:app --port 8000".`
+            : `Could not reach Python backend at ${base}.`,
+      });
+      setUsePythonPipeline(false);
+    } finally {
+      setIsConnectingPython(false);
+    }
+  };
+
+  const handleUploadChatAvatarFiles = useCallback((files: File[]) => {
+    setCustomAvatarError(null);
+    setCustomAvatarMorphCount(0);
+    setCustomAvatarFiles(files);
+    const primary =
+      files.find((f) => /\.(glb|gltf|fbx|zip)$/i.test(f.name)) || files[0];
+    setCustomAvatarName(primary ? primary.name : null);
+  }, []);
+
+  const handleClearChatAvatarGlb = useCallback(() => {
+    setCustomAvatarFiles(null);
+    setCustomAvatarName(null);
+    setCustomAvatarMorphCount(0);
+    setCustomAvatarError(null);
+  }, []);
+
+  const handleAvatarModelLoaded = useCallback((morphTargetCount: number) => {
+    setCustomAvatarMorphCount(morphTargetCount);
+    setCustomAvatarError(null);
+  }, []);
+
+  const handleAvatarModelError = useCallback((errorMsg: string) => {
+    setCustomAvatarError(errorMsg);
+    setCustomAvatarMorphCount(0);
+  }, []);
 
   const handleManualCreateReservation = (input: {
     guestName: string;
@@ -1109,6 +1441,51 @@ export default function App() {
     triggerMovement('nod');
   };
 
+  const navigateToMode = useCallback((mode: 'customer' | 'admin') => {
+    setViewMode(mode);
+    if (typeof window !== 'undefined') {
+      const targetPath = mode === 'admin' ? '/admin' : '/';
+      if (window.location.pathname !== targetPath) {
+        window.history.pushState({}, '', targetPath);
+      }
+    }
+  }, []);
+
+  const handleOpenStaffPortal = useCallback(() => {
+    if (staffPinEnabled && !staffUnlocked) {
+      setShowPinModal(true);
+    } else {
+      navigateToMode('admin');
+    }
+  }, [staffPinEnabled, staffUnlocked, navigateToMode]);
+
+  const handleResetGuestSession = useCallback(() => {
+    setMessages([
+      {
+        id: `welcome-${Date.now()}`,
+        role: 'companion',
+        text: `Welcome to ${businessProfile.companyName}! I am ${personality.companionName || 'Elena'}, your AI receptionist. How may I assist you today?`,
+        languageCode: 'en',
+        timestamp: Date.now(),
+        expression: 'happy',
+        movement: 'nod',
+        processingSource: 'local_offline',
+      },
+    ]);
+    setLatestBooking(null);
+    setErrorBanner(null);
+    setEmotionTag('SMILE');
+    setExpression('happy');
+  }, [businessProfile.companyName, personality.companionName]);
+
+  const handleToggleAutoSpeak = useCallback(() => {
+    if (autoSpeak && 'speechSynthesis' in window) {
+      window.speechSynthesis.cancel();
+      setIsSpeaking(false);
+    }
+    setAutoSpeak((prev) => !prev);
+  }, [autoSpeak]);
+
   const activeSamplePrompts = ragEnabled
     ? businessProfile.industry === 'hotel'
       ? [
@@ -1132,544 +1509,170 @@ export default function App() {
           ]
     : GENERAL_PROMPTS;
 
-  const lastCompanionReply = [...messages].reverse().find((m) => m.role === 'companion');
-  const activeReservationsCount = reservations.filter((r) => r.status === 'confirmed').length;
+  if (viewMode === 'admin' && (!staffPinEnabled || staffUnlocked)) {
+    return (
+      <StaffAdminConsole
+        activeSection={staffSection}
+        onChangeSection={setStaffSection}
+        onExitToCustomerDesk={() => navigateToMode('customer')}
+        businessProfile={businessProfile}
+        activeHotelRooms={activeHotelRooms}
+        reservations={reservations}
+        onManualCreateReservation={handleManualCreateReservation}
+        onCancelReservation={(id) =>
+          setReservations((prev) =>
+            prev.map((r) => (r.id === id ? { ...r, status: 'cancelled' } : r))
+          )
+        }
+        onDeleteReservation={(id) =>
+          setReservations((prev) => prev.filter((r) => r.id !== id))
+        }
+        ragEnabled={ragEnabled}
+        onToggleRag={setRagEnabled}
+        onSelectPresetProfile={handleSelectBusinessProfile}
+        onUpdateBusinessDoc={handleUpdateBusinessDoc}
+        onTrainHotel={handleTrainHotel}
+        onIndexEmbeddings={handleIndexEmbeddings}
+        isIndexingEmbeddings={isIndexingEmbeddings}
+        lastRetrieved={lastRetrieved}
+        pythonServerUrl={pythonServerUrl}
+        onChangePythonUrl={setPythonServerUrl}
+        usePythonPipeline={usePythonPipeline}
+        onToggleUsePython={setUsePythonPipeline}
+        pythonStatus={pythonStatus}
+        isConnectingPython={isConnectingPython}
+        onConnectAndSyncPython={handleConnectAndSyncPython}
+        onDisconnectPython={handleDisconnectPython}
+        arkitTelemetry={arkitTelemetry}
+        a2fLastMode={a2fLastMode}
+        customAvatarFiles={customAvatarFiles}
+        customAvatarName={customAvatarName}
+        customAvatarMorphCount={customAvatarMorphCount}
+        customAvatarError={customAvatarError}
+        onUploadChatAvatarFiles={handleUploadChatAvatarFiles}
+        onClearChatAvatarGlb={handleClearChatAvatarGlb}
+        personality={personality}
+        onChangePersonality={setPersonality}
+        onResetPersonality={() => setPersonality(DEFAULT_PERSONALITY)}
+        processingMode={processingMode}
+        onChangeProcessingMode={setProcessingMode}
+        voiceEngine={voiceEngine}
+        onChangeVoiceEngine={setVoiceEngine}
+        speechRecognitionMode={speechRecognitionMode}
+        isMicActive={isMicActive}
+        onStartMic={startMicrophone}
+        onStopMic={stopMicrophone}
+        trainedCommands={trainedCommands}
+        onTrainCommand={handleTrainCommand}
+        onDeleteCommand={(id) =>
+          setTrainedCommands((prev) => prev.filter((c) => c.id !== id))
+        }
+        lastMatchedCommand={lastMatchedCommand}
+        localStats={{
+          messages: messages.length,
+          emotions: emotionHistory.length,
+          commands: trainedCommands.length,
+        }}
+        onExportLocalData={handleExportLocalData}
+        onClearLocalData={handleClearLocalData}
+        currentEmotion={currentEmotion}
+        emotionHistory={emotionHistory}
+        prosody={prosody}
+        onLogManualMood={handleLogManualMood}
+        pipelineStage={pipelineStage}
+        timings={timings}
+        servoFrame={servoFrame}
+        continuousLoop={continuousLoop}
+        onToggleContinuousLoop={setContinuousLoop}
+        serialSupported={servoControllerRef.current.isSupported()}
+        serialConnected={serialConnected}
+        serialError={serialError}
+        onConnectSerial={handleConnectSerial}
+        onDisconnectSerial={handleDisconnectSerial}
+        targetLanguage={targetLanguage}
+        onChangeTargetLanguage={setTargetLanguage}
+        autoSpeak={autoSpeak}
+        onToggleAutoSpeak={handleToggleAutoSpeak}
+        emotionTag={emotionTag}
+        isThinking={isThinking}
+        isSpeaking={isSpeaking}
+        visemeTimeline={visemeTimeline}
+        speechDurationMs={speechDurationMs}
+        speechStartedAt={speechStartedAt}
+        externalArkitFrame={externalArkitFrame}
+        onAvatarModelLoaded={handleAvatarModelLoaded}
+        onAvatarModelError={handleAvatarModelError}
+        onTapAvatar={handleTapAvatar}
+        onSendTestMessage={sendMessage}
+        staffPinEnabled={staffPinEnabled}
+        staffPinCode={staffPinCode}
+        onUpdateStaffSecurity={(enabled, pin) => {
+          setStaffPinEnabled(enabled);
+          setStaffPinCode(pin);
+          setStaffUnlocked(true);
+        }}
+        onClearGuestScreen={handleResetGuestSession}
+      />
+    );
+  }
 
   return (
-    <div className="min-h-screen bg-[#07090E] text-slate-100 flex flex-col">
-      {/* Top Bar Contract: 3 exact zones separated by gap-8 (Hidden in Kiosk Mode) */}
-      {!isKioskMode && (
-        <header className="flex items-center justify-between gap-8 px-6 py-3.5 border-b border-[#1E2636] bg-[#07090E]">
-          {/* Zone 1: Single-line Brand Wordmark */}
-          <span className="text-lg font-display font-semibold tracking-tight text-slate-100 whitespace-nowrap shrink-0">
-            {businessProfile.companyName} · Concierge
-          </span>
+    <>
+      <CustomerDeskView
+        companyName={businessProfile.companyName}
+        receptionistName={personality.companionName || 'Elena'}
+        receptionistTitle={businessProfile.receptionistTitle}
+        targetLanguage={targetLanguage}
+        onChangeTargetLanguage={setTargetLanguage}
+        autoSpeak={autoSpeak}
+        onToggleAutoSpeak={handleToggleAutoSpeak}
+        emotionTag={emotionTag}
+        pipelineStage={pipelineStage}
+        isMicActive={isMicActive}
+        onStartMic={startMicrophone}
+        onStopMic={stopMicrophone}
+        isThinking={isThinking}
+        isSpeaking={isSpeaking}
+        visemeTimeline={visemeTimeline}
+        speechDurationMs={speechDurationMs}
+        speechStartedAt={speechStartedAt}
+        externalArkitFrame={externalArkitFrame}
+        customAvatarFiles={customAvatarFiles}
+        onAvatarModelLoaded={handleAvatarModelLoaded}
+        onAvatarModelError={handleAvatarModelError}
+        onTapAvatar={handleTapAvatar}
+        messages={messages}
+        onSendMessage={sendMessage}
+        onSpeakText={speakResponse}
+        onResetGuestSession={handleResetGuestSession}
+        latestBooking={latestBooking}
+        onDismissBooking={() => setLatestBooking(null)}
+        interimTranscript={interimTranscript}
+        prosody={prosody}
+        inputText={inputText}
+        onChangeInputText={setInputText}
+        samplePrompts={activeSamplePrompts}
+        errorBanner={errorBanner}
+        onDismissError={() => setErrorBanner(null)}
+        onOpenStaffPortal={handleOpenStaffPortal}
+      />
 
-          {/* Zone 2: Clean single-line navigation links */}
-          <nav className="hidden md:flex items-center gap-6 text-sm font-medium">
-            {(
-              [
-                { id: 'dialogue', label: 'Dialogue' },
-                { id: 'bookings', label: activeReservationsCount > 0 ? `Bookings (${activeReservationsCount})` : 'Bookings' },
-                { id: 'knowledge', label: 'Train Hotel' },
-                { id: 'emotion', label: 'Emotion' },
-                { id: 'personality', label: 'Personality' },
-              ] as const
-            ).map((navItem) => (
-              <button
-                key={navItem.id}
-                type="button"
-                onClick={() => setActiveTab(navItem.id)}
-                className={`transition-colors whitespace-nowrap shrink-0 pb-0.5 border-b ${
-                  activeTab === navItem.id
-                    ? 'text-cyan-400 border-cyan-400'
-                    : 'text-slate-400 border-transparent hover:text-slate-100'
-                }`}
-              >
-                {navItem.label}
-              </button>
-            ))}
-          </nav>
-
-          {/* Zone 3: Single Primary Action CTA */}
-          <div className="shrink-0">
-            <button
-              type="button"
-              onClick={isMicActive ? stopMicrophone : startMicrophone}
-              className={`flex items-center gap-2 px-4 py-2 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 ${
-                isMicActive
-                  ? 'bg-rose-500/20 text-rose-200 border border-rose-500/50 hover:bg-rose-500/30'
-                  : 'bg-cyan-500 text-slate-950 hover:bg-cyan-400'
-              }`}
-            >
-              {isMicActive ? <MicOff className="w-3.5 h-3.5" /> : <Mic className="w-3.5 h-3.5" />}
-              <span>{isMicActive ? 'Stop Voice' : 'Enable Voice'}</span>
-            </button>
-          </div>
-        </header>
+      {showPinModal && (
+        <StaffPinModal
+          expectedPin={staffPinCode}
+          onSuccess={() => {
+            setStaffUnlocked(true);
+            setShowPinModal(false);
+            navigateToMode('admin');
+          }}
+          onCancel={() => {
+            setShowPinModal(false);
+            if (window.location.pathname.startsWith('/admin')) {
+              navigateToMode('customer');
+            }
+          }}
+        />
       )}
-
-      {/* Workspace Calibration Toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-3 px-6 py-2.5 border-b border-[#1E2636] bg-[#0B0E17] text-xs">
-        <div className="flex flex-wrap items-center gap-3">
-          <label className="flex items-center gap-2 text-slate-400">
-            <Globe className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
-            <select
-              aria-label="Target Language"
-              value={targetLanguage}
-              onChange={(e) => setTargetLanguage(e.target.value)}
-              className="bg-[#07090E] border border-[#1E2636] text-slate-200 rounded px-2.5 py-1 text-xs focus:outline-none focus:border-cyan-500"
-            >
-              {SUPPORTED_LANGUAGES.map((lang) => (
-                <option key={lang.code} value={lang.code}>
-                  {lang.name} ({lang.nativeName})
-                </option>
-              ))}
-            </select>
-          </label>
-
-          <div className="flex items-center gap-1 p-0.5 bg-[#07090E] border border-[#1E2636] rounded">
-            <button
-              type="button"
-              onClick={() => setProcessingMode('offline')}
-              className={`px-2.5 py-1 rounded text-xs transition-colors whitespace-nowrap shrink-0 ${
-                processingMode === 'offline'
-                  ? 'bg-cyan-500/20 text-cyan-300'
-                  : 'text-slate-400 hover:text-slate-200'
-              }`}
-            >
-              Offline Local
-            </button>
-            <button
-              type="button"
-              onClick={() => setProcessingMode('hybrid')}
-              className={`px-2.5 py-1 rounded text-xs transition-colors whitespace-nowrap shrink-0 ${
-                processingMode === 'hybrid'
-                  ? 'bg-cyan-500/20 text-cyan-300'
-                  : 'text-slate-400 hover:text-slate-200'
-              }`}
-            >
-              Hybrid AI
-            </button>
-          </div>
-        </div>
-
-        <div className="flex items-center gap-3">
-          {!isKioskMode && (
-            <div className="hidden xl:flex items-center gap-2 text-slate-400 font-mono text-[11px]">
-              <Shield className="w-3.5 h-3.5 text-cyan-400" />
-              <span>
-                {ragEnabled
-                  ? `Hotel Trained: ${businessProfile.companyName}`
-                  : processingMode === 'offline'
-                    ? 'Zero-Network Local Processing'
-                    : 'Local Audio · Cloud Reasoning'}
-              </span>
-            </div>
-          )}
-
-          <button
-            type="button"
-            onClick={() => {
-              if (autoSpeak && 'speechSynthesis' in window) {
-                window.speechSynthesis.cancel();
-                setIsSpeaking(false);
-              }
-              setAutoSpeak(!autoSpeak);
-            }}
-            className="flex items-center gap-1.5 px-2.5 py-1 bg-[#07090E] border border-[#1E2636] rounded text-slate-300 hover:text-cyan-300 transition-colors whitespace-nowrap shrink-0"
-          >
-            {autoSpeak ? <Volume2 className="w-3.5 h-3.5 text-cyan-400" /> : <VolumeX className="w-3.5 h-3.5" />}
-            <span>{autoSpeak ? 'Speech On' : 'Muted'}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setIsKioskMode((k) => !k)}
-            className={`flex items-center gap-1.5 px-2.5 py-1 rounded text-xs border transition-colors whitespace-nowrap shrink-0 ${
-              isKioskMode
-                ? 'bg-cyan-500 text-slate-950 border-cyan-400 font-medium'
-                : 'bg-[#07090E] border-[#1E2636] text-slate-300 hover:border-slate-600'
-            }`}
-          >
-            {isKioskMode ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
-            <span>{isKioskMode ? 'Exit Kiosk' : 'Kiosk Mode'}</span>
-          </button>
-        </div>
-      </div>
-
-      {/* Main Split Workspace (or Full-Screen Kiosk View) */}
-      <main
-        className={`flex-1 w-full mx-auto p-4 lg:p-6 ${
-          isKioskMode
-            ? 'max-w-5xl flex flex-col gap-4'
-            : 'max-w-[1440px] grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch'
-        }`}
-      >
-        {/* Left / Main Column: 3D Receptionist Stage & Input Console */}
-        <section
-          className={`${
-            isKioskMode ? 'flex-1 flex flex-col gap-4' : 'lg:col-span-7 flex flex-col gap-4 min-h-0'
-          }`}
-        >
-          <ThreeHumanAvatarStage
-            receptionistName={personality.companionName || 'Elena'}
-            companyName={businessProfile.companyName}
-            receptionistTitle={businessProfile.receptionistTitle}
-            emotionTag={emotionTag}
-            pipelineStage={pipelineStage}
-            isListening={isMicActive}
-            isThinking={isThinking}
-            isSpeaking={isSpeaking}
-            visemeTimeline={visemeTimeline}
-            speechDurationMs={speechDurationMs}
-            speechStartedAt={speechStartedAt}
-            onTapAvatar={handleTapAvatar}
-            isKioskMode={isKioskMode}
-          />
-
-          {/* Live Reservation Confirmed Banner */}
-          {latestBooking && (
-            <div className="px-4 py-3 bg-emerald-500/10 border border-emerald-500/40 rounded-lg flex flex-wrap items-center justify-between gap-3 text-xs">
-              <div className="flex items-center gap-2.5 text-emerald-100">
-                <CalendarCheck2 className="w-4 h-4 text-emerald-400 shrink-0" />
-                <div>
-                  <span className="font-semibold">Reservation Confirmed ({latestBooking.confirmationCode})</span>
-                  <span className="text-emerald-200/80 ml-2">
-                    {latestBooking.guestName} · {latestBooking.roomType} · {latestBooking.checkInDate} to{' '}
-                    {latestBooking.checkOutDate} (${latestBooking.totalEstimate})
-                  </span>
-                </div>
-              </div>
-              <div className="flex items-center gap-3 shrink-0">
-                {!isKioskMode && (
-                  <button
-                    type="button"
-                    onClick={() => setActiveTab('bookings')}
-                    className="text-cyan-300 hover:text-cyan-200 underline"
-                  >
-                    View Bookings
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => setLatestBooking(null)}
-                  className="text-slate-400 hover:text-slate-200"
-                >
-                  Dismiss
-                </button>
-              </div>
-            </div>
-          )}
-
-          {/* Kiosk Live Spoken Caption */}
-          {isKioskMode && lastCompanionReply && (
-            <div className="px-5 py-3.5 bg-[#0B0E17] border border-[#1E2636] rounded-lg">
-              <div className="text-[11px] font-mono text-cyan-400 mb-1">
-                [{emotionTag}] · {businessProfile.companyName}
-              </div>
-              <p className="text-base text-slate-100 leading-relaxed">
-                {lastCompanionReply.text}
-              </p>
-            </div>
-          )}
-
-          {/* Error Notice */}
-          {errorBanner && (
-            <div className="px-4 py-2.5 bg-rose-500/10 border border-rose-500/40 rounded text-xs text-rose-200 flex flex-wrap items-center justify-between gap-3">
-              <span className="flex-1 min-w-[200px] leading-relaxed">{errorBanner}</span>
-              <div className="flex items-center gap-3 shrink-0">
-                {isQuotaError && processingMode !== 'offline' && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setProcessingMode('offline');
-                      setIsQuotaError(false);
-                      setErrorBanner(null);
-                    }}
-                    className="px-2.5 py-1 bg-cyan-500 text-slate-950 font-medium rounded hover:bg-cyan-400 transition-colors"
-                  >
-                    Switch to Offline Local Mode
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => {
-                    setErrorBanner(null);
-                    setIsQuotaError(false);
-                  }}
-                  className="text-rose-300 hover:text-white underline"
-                >
-                  Dismiss
-                </button>
-              </div>
-            </div>
-          )}
-
-          {/* Voice Interim & Multilingual Input Bar */}
-          <div className="bg-[#0B0E17] border border-[#1E2636] rounded-lg p-4 flex flex-col gap-3">
-            {(isMicActive || interimTranscript) && (
-              <div className="flex items-center justify-between gap-3 px-3 py-2 bg-[#07090E] border border-[#1E2636] rounded text-xs">
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <span className="font-mono text-cyan-400 shrink-0">
-                    {prosody.speaking ? 'Voice Detected' : 'Listening'}
-                  </span>
-                  <span className="text-slate-300 truncate">
-                    {interimTranscript || 'Speak naturally in your preferred language...'}
-                  </span>
-                </div>
-                <div className="w-20 h-1.5 bg-[#1E2636] rounded overflow-hidden shrink-0">
-                  <div
-                    className="h-full bg-cyan-400 transition-all duration-75"
-                    style={{ width: `${Math.min(100, Math.round(prosody.rms * 360))}%` }}
-                  />
-                </div>
-              </div>
-            )}
-
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                void sendMessage(inputText);
-              }}
-              className="flex items-center gap-2.5"
-            >
-              {isKioskMode && (
-                <button
-                  type="button"
-                  onClick={isMicActive ? stopMicrophone : startMicrophone}
-                  className={`flex items-center gap-2 px-4 py-2.5 text-sm font-medium rounded transition-colors whitespace-nowrap shrink-0 ${
-                    isMicActive
-                      ? 'bg-rose-500/20 text-rose-200 border border-rose-500/50'
-                      : 'bg-[#111622] text-cyan-300 border border-cyan-500/40'
-                  }`}
-                >
-                  {isMicActive ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
-                  <span>{isMicActive ? 'Listening' : 'Speak'}</span>
-                </button>
-              )}
-              <input
-                type="text"
-                value={inputText}
-                onChange={(e) => setInputText(e.target.value)}
-                placeholder={`Ask ${businessProfile.companyName} desk or book a room...`}
-                className="flex-1 min-w-0 px-3.5 py-2.5 text-sm bg-[#07090E] border border-[#1E2636] rounded text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-cyan-500"
-              />
-              <button
-                type="submit"
-                disabled={!inputText.trim() || isThinking}
-                className="flex items-center gap-2 px-4 py-2.5 text-sm font-medium bg-cyan-500 hover:bg-cyan-400 disabled:bg-slate-800 disabled:text-slate-500 text-slate-950 rounded transition-colors whitespace-nowrap shrink-0"
-              >
-                <Send className="w-4 h-4" />
-                <span>{isThinking ? 'Thinking' : 'Send'}</span>
-              </button>
-            </form>
-
-            {/* Quick Prompts */}
-            <div className="flex flex-wrap items-center gap-2">
-              {activeSamplePrompts.map((sample) => (
-                <button
-                  key={sample.label}
-                  type="button"
-                  onClick={() => void sendMessage(sample.text)}
-                  className="px-2.5 py-1 text-xs bg-[#111622] border border-[#1E2636] hover:border-cyan-500/40 text-slate-400 hover:text-slate-200 rounded transition-colors whitespace-nowrap shrink-0"
-                >
-                  {sample.label}
-                </button>
-              ))}
-            </div>
-          </div>
-        </section>
-
-        {/* Right Column: Precision Tabbed Inspector (Hidden in Kiosk Mode) */}
-        {!isKioskMode && (
-          <aside className="lg:col-span-5 bg-[#0B0E17] border border-[#1E2636] rounded-lg flex flex-col min-h-[540px] max-h-[760px]">
-            <div className="flex items-center border-b border-[#1E2636] px-2 pt-2 gap-1 overflow-x-auto">
-              {(
-                [
-                  { id: 'dialogue', label: 'Dialogue' },
-                  { id: 'bookings', label: activeReservationsCount > 0 ? `Bookings (${activeReservationsCount})` : 'Bookings' },
-                  { id: 'knowledge', label: 'Train Hotel' },
-                  { id: 'emotion', label: 'Emotion' },
-                  { id: 'personality', label: 'Personality' },
-                  { id: 'privacy', label: 'Offline Voice' },
-                  { id: 'pipeline', label: 'Pipeline' },
-                ] as const
-              ).map((tab) => (
-                <button
-                  key={tab.id}
-                  type="button"
-                  onClick={() => setActiveTab(tab.id)}
-                  className={`px-2.5 py-2 text-xs font-medium rounded-t transition-colors whitespace-nowrap shrink-0 border-b-2 ${
-                    activeTab === tab.id
-                      ? 'text-cyan-300 border-cyan-400 bg-[#111622]'
-                      : 'text-slate-400 border-transparent hover:text-slate-200'
-                  }`}
-                >
-                  {tab.label}
-                </button>
-              ))}
-            </div>
-
-            <div className="flex-1 min-h-0 flex flex-col">
-              {activeTab === 'dialogue' && (
-                <div className="flex flex-col h-full">
-                  <div className="flex items-center justify-between px-5 py-3 border-b border-[#1E2636] text-xs text-slate-400">
-                    <span className="font-mono tabular-nums">{messages.length} turns stored locally</span>
-                    <button
-                      type="button"
-                      onClick={() => setMessages([])}
-                      className="flex items-center gap-1 text-slate-400 hover:text-rose-400 transition-colors"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                      <span>Clear Chat</span>
-                    </button>
-                  </div>
-
-                  <div ref={chatScrollRef} className="flex-1 overflow-y-auto p-5 flex flex-col gap-4">
-                    {messages.length === 0 ? (
-                      <div className="flex-1 flex flex-col items-center justify-center text-center px-6 text-slate-500">
-                        <p className="text-sm text-slate-300 font-medium">Front Desk Ready</p>
-                        <p className="text-xs mt-1 max-w-xs leading-relaxed">
-                          Ask about room availability, hotel amenities, or request a reservation in any language.
-                        </p>
-                      </div>
-                    ) : (
-                      messages.map((msg) => {
-                        const isUser = msg.role === 'user';
-                        return (
-                          <div
-                            key={msg.id}
-                            className={`flex flex-col gap-1.5 pb-4 border-b border-[#1E2636]/70 last:border-b-0 ${
-                              isUser ? 'items-end' : 'items-start'
-                            }`}
-                          >
-                            <div className="flex items-center gap-2 text-[11px] font-mono text-slate-500">
-                              <span className={isUser ? 'text-slate-300' : 'text-cyan-400'}>
-                                {isUser ? 'Guest' : personality.companionName || 'Elena'}
-                              </span>
-                              <span aria-hidden="true">·</span>
-                              <span>{msg.languageCode.toUpperCase()}</span>
-                              <span aria-hidden="true">·</span>
-                              <span>
-                                {msg.processingSource === 'local_offline' ? 'Local' : 'Hybrid AI'}
-                              </span>
-                              {msg.expression && (
-                                <>
-                                  <span aria-hidden="true">·</span>
-                                  <span className="capitalize">{msg.expression}</span>
-                                </>
-                              )}
-                            </div>
-
-                            <div
-                              className={`max-w-[92%] text-sm leading-relaxed px-3.5 py-2.5 rounded-md ${
-                                isUser
-                                  ? 'bg-[#141A28] text-slate-100 border border-[#232D42]'
-                                  : 'bg-[#07090E] text-slate-200 border border-[#1E2636]'
-                              }`}
-                            >
-                              {msg.text}
-                            </div>
-
-                            {!isUser && (
-                              <button
-                                type="button"
-                                onClick={() => void speakResponse(msg.text, msg.languageCode)}
-                                className="flex items-center gap-1 text-[11px] text-slate-400 hover:text-cyan-300 transition-colors"
-                              >
-                                <Volume2 className="w-3 h-3" />
-                                <span>Replay Voice</span>
-                              </button>
-                            )}
-                          </div>
-                        );
-                      })
-                    )}
-                    {isThinking && (
-                      <div className="text-xs font-mono text-cyan-400">
-                        {personality.companionName || 'Elena'} is checking hotel records...
-                      </div>
-                    )}
-                  </div>
-                </div>
-              )}
-
-              {activeTab === 'bookings' && (
-                <ReservationsPanel
-                  hotelName={businessProfile.companyName}
-                  rooms={activeHotelRooms}
-                  reservations={reservations}
-                  onCreateReservation={handleManualCreateReservation}
-                  onCancelReservation={(id) =>
-                    setReservations((prev) =>
-                      prev.map((r) => (r.id === id ? { ...r, status: 'cancelled' } : r))
-                    )
-                  }
-                  onDeleteReservation={(id) =>
-                    setReservations((prev) => prev.filter((r) => r.id !== id))
-                  }
-                />
-              )}
-
-              {activeTab === 'knowledge' && (
-                <KnowledgeRagPanel
-                  ragEnabled={ragEnabled}
-                  onToggleRag={setRagEnabled}
-                  activeProfile={businessProfile}
-                  onSelectPresetProfile={handleSelectBusinessProfile}
-                  onUpdateDocument={handleUpdateBusinessDoc}
-                  onTrainHotel={handleTrainHotel}
-                  onIndexEmbeddings={handleIndexEmbeddings}
-                  isIndexing={isIndexingEmbeddings}
-                  hasVectorEmbeddings={businessProfile.chunks.some(
-                    (c) => c.embedding && c.embedding.length > 0
-                  )}
-                  lastRetrieved={lastRetrieved}
-                />
-              )}
-
-              {activeTab === 'emotion' && (
-                <EmotionTrackerPanel
-                  currentEmotion={currentEmotion}
-                  history={emotionHistory}
-                  prosody={prosody}
-                  isMicActive={isMicActive}
-                  onLogManualCheckIn={handleLogManualMood}
-                />
-              )}
-
-              {activeTab === 'personality' && (
-                <PersonalityPanel
-                  traits={personality}
-                  onChange={setPersonality}
-                  onReset={() => setPersonality(DEFAULT_PERSONALITY)}
-                />
-              )}
-
-              {activeTab === 'privacy' && (
-                <OfflineVoicePanel
-                  processingMode={processingMode}
-                  onChangeProcessingMode={setProcessingMode}
-                  voiceEngine={voiceEngine}
-                  onChangeVoiceEngine={setVoiceEngine}
-                  speechRecognitionMode={speechRecognitionMode}
-                  isMicActive={isMicActive}
-                  onStartMic={startMicrophone}
-                  trainedCommands={trainedCommands}
-                  onTrainCommand={handleTrainCommand}
-                  onDeleteCommand={(id) =>
-                    setTrainedCommands((prev) => prev.filter((c) => c.id !== id))
-                  }
-                  lastMatchedCommand={lastMatchedCommand}
-                  localStats={{
-                    messages: messages.length,
-                    emotions: emotionHistory.length,
-                    commands: trainedCommands.length,
-                  }}
-                  onExportLocalData={handleExportLocalData}
-                  onClearLocalData={handleClearLocalData}
-                />
-              )}
-
-              {activeTab === 'pipeline' && (
-                <HardwarePipelinePanel
-                  pipelineStage={pipelineStage}
-                  timings={timings}
-                  servoFrame={servoFrame}
-                  continuousLoop={continuousLoop}
-                  onToggleContinuousLoop={setContinuousLoop}
-                  serialSupported={servoControllerRef.current.isSupported()}
-                  serialConnected={serialConnected}
-                  serialError={serialError}
-                  onConnectSerial={handleConnectSerial}
-                  onDisconnectSerial={handleDisconnectSerial}
-                />
-              )}
-            </div>
-          </aside>
-        )}
-      </main>
-    </div>
+    </>
   );
 }

@@ -7,6 +7,11 @@ import {
   type ReceptionistEmotionTag,
   type VisemeCode,
 } from '../utils/visemeEngine';
+import { visemeAndEmotionToArkit } from '../utils/arkitBlendshapes';
+import {
+  loadCustomAvatarFiles,
+  type MorphTargetMeshEntry,
+} from '../utils/avatarModelLoader';
 
 interface ThreeHumanAvatarStageProps {
   receptionistName: string;
@@ -20,9 +25,14 @@ interface ThreeHumanAvatarStageProps {
   visemeTimeline: VisemeCode[];
   speechDurationMs: number;
   speechStartedAt: number;
+  externalArkitFrame?: Record<string, number> | null;
+  customAvatarFiles?: File[] | null;
+  onAvatarModelLoaded?: (morphTargetCount: number) => void;
+  onAvatarModelError?: (errorMsg: string) => void;
   currentVisemeLabel?: string;
   onTapAvatar: () => void;
   isKioskMode?: boolean;
+  customerFacing?: boolean;
 }
 
 function createIrisTexture(): THREE.CanvasTexture {
@@ -78,10 +88,20 @@ export const ThreeHumanAvatarStage: React.FC<ThreeHumanAvatarStageProps> = ({
   visemeTimeline,
   speechDurationMs,
   speechStartedAt,
+  externalArkitFrame = null,
+  customAvatarFiles = null,
+  onAvatarModelLoaded,
+  onAvatarModelError,
   onTapAvatar,
   isKioskMode = false,
+  customerFacing = false,
 }) => {
   const mountRef = useRef<HTMLDivElement>(null);
+  const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
+  const customRootRef = useRef<THREE.Group | null>(null);
+  const builtInRootRef = useRef<THREE.Group | null>(null);
+  const morphMeshesRef = useRef<MorphTargetMeshEntry[]>([]);
+  const loadedFilesRef = useRef<File[] | null>(null);
 
   // Mutable refs so React prop updates never re-initialize the WebGL context
   const stateRef = useRef({
@@ -92,6 +112,7 @@ export const ThreeHumanAvatarStage: React.FC<ThreeHumanAvatarStageProps> = ({
     visemeTimeline,
     speechDurationMs,
     speechStartedAt,
+    externalArkitFrame,
     gazeX: 0,
     gazeY: 0,
   });
@@ -105,6 +126,7 @@ export const ThreeHumanAvatarStage: React.FC<ThreeHumanAvatarStageProps> = ({
     visemeTimeline,
     speechDurationMs,
     speechStartedAt,
+    externalArkitFrame,
   };
 
   useEffect(() => {
@@ -140,6 +162,7 @@ export const ThreeHumanAvatarStage: React.FC<ThreeHumanAvatarStageProps> = ({
     renderer.setSize(width, height);
     renderer.shadowMap.enabled = !isSoftwareGl;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    rendererRef.current = renderer;
     container.appendChild(renderer.domElement);
 
     const scene = new THREE.Scene();
@@ -243,6 +266,13 @@ export const ThreeHumanAvatarStage: React.FC<ThreeHumanAvatarStageProps> = ({
     // Composite Multi-Part Humanoid Bust Hierarchy
     const avatarRoot = new THREE.Group();
     scene.add(avatarRoot);
+    builtInRootRef.current = avatarRoot;
+
+    // Container for Hyper3D ChatAvatar / GLB Mesh
+    const customContainer = new THREE.Group();
+    customContainer.visible = false;
+    scene.add(customContainer);
+    customRootRef.current = customContainer;
 
     // 1. Torso / Tailored Receptionist Shoulders
     const torsoGroup = new THREE.Group();
@@ -540,15 +570,35 @@ export const ThreeHumanAvatarStage: React.FC<ThreeHumanAvatarStageProps> = ({
         targetHeadY = st.gazeX * 0.1 + Math.sin(elapsed * 1.4) * 0.04;
       }
 
-      // Phoneme-to-Viseme Lip-Sync Sampling
-      const elapsedSpeech = Date.now() - st.speechStartedAt;
-      const progress01 =
-        st.speechDurationMs > 0 ? (elapsedSpeech % st.speechDurationMs) / st.speechDurationMs : 0;
-      const viseme = sampleVisemeAtProgress(st.visemeTimeline, progress01, st.isSpeaking);
+      // Phoneme-to-Viseme OR Live Audio2Face ARKit Frame Driving
+      const ext = st.externalArkitFrame;
+      let targetJaw = 0;
+      let targetWidth = 1.0;
 
-      const targetJaw =
-        st.emotionTag === 'SURPRISED' && !st.isSpeaking ? 0.35 : viseme.jawOpen;
-      const targetWidth = viseme.mouthWidth;
+      if (ext && typeof ext.JawOpen === 'number') {
+        targetJaw = Math.min(0.95, Math.max(0, ext.JawOpen));
+        const pucker = ext.MouthPucker ?? 0;
+        const funnel = ext.MouthFunnel ?? 0;
+        const extSmile = ((ext.MouthSmileLeft ?? 0) + (ext.MouthSmileRight ?? 0)) * 0.5;
+        targetWidth = Math.max(0.55, 1.0 - pucker * 0.45 - funnel * 0.25 + extSmile * 0.2);
+        if (typeof ext.MouthSmileLeft === 'number') {
+          targetSmile = extSmile * 1.25 - (ext.MouthFrownLeft ?? 0) * 0.8;
+        }
+        if (typeof ext.BrowInnerUp === 'number') {
+          targetBrowH = ext.BrowInnerUp * 0.04;
+        }
+        if (typeof ext.EyeBlinkLeft === 'number' && ext.EyeBlinkLeft > 0.2) {
+          blinkAmount = Math.max(blinkAmount, ext.EyeBlinkLeft);
+        }
+      } else {
+        const elapsedSpeech = Date.now() - st.speechStartedAt;
+        const progress01 =
+          st.speechDurationMs > 0 ? (elapsedSpeech % st.speechDurationMs) / st.speechDurationMs : 0;
+        const viseme = sampleVisemeAtProgress(st.visemeTimeline, progress01, st.isSpeaking);
+        targetJaw =
+          st.emotionTag === 'SURPRISED' && !st.isSpeaking ? 0.35 : viseme.jawOpen;
+        targetWidth = viseme.mouthWidth;
+      }
 
       curJawOpen = THREE.MathUtils.damp(curJawOpen, targetJaw, 24, dt);
       curMouthWidth = THREE.MathUtils.damp(curMouthWidth, targetWidth, 20, dt);
@@ -562,34 +612,78 @@ export const ThreeHumanAvatarStage: React.FC<ThreeHumanAvatarStageProps> = ({
       curEyeX = THREE.MathUtils.damp(curEyeX, targetEyeX, 12, dt);
       curEyeY = THREE.MathUtils.damp(curEyeY, targetEyeY, 12, dt);
 
-      // Apply transforms cleanly
-      torsoGroup.position.y = Math.sin(elapsed * 1.3) * 0.012;
-      headGroup.position.y = 0.14 + Math.sin(elapsed * 1.3) * 0.014;
-      headGroup.rotation.set(curHeadX, curHeadY, curHeadZ);
+      // Apply transforms cleanly to Built-in Bust OR Custom ChatAvatar / Image-to-3D Mesh
+      if (customContainer.visible) {
+        const hasMorphs = morphMeshesRef.current.length > 0;
+        const speechBounce = !hasMorphs && st.isSpeaking ? curJawOpen * 0.025 : 0;
+        const speechNod = !hasMorphs && st.isSpeaking ? Math.sin(elapsed * 8.5) * curJawOpen * 0.06 : 0;
 
-      leftEye.rotation.set(curEyeY, -Math.PI / 2 + curEyeX, 0);
-      rightEye.rotation.set(curEyeY, -Math.PI / 2 + curEyeX, 0);
+        customContainer.position.y = Math.sin(elapsed * 1.3) * 0.01 + speechBounce;
+        customContainer.rotation.set(
+          curHeadX * 0.75 + speechNod,
+          curHeadY * 0.75,
+          curHeadZ * 0.75
+        );
 
-      const lidRot = -0.45 + blinkAmount * 1.45;
-      leftUpperLid.rotation.x = lidRot;
-      rightUpperLid.rotation.x = lidRot;
+        if (hasMorphs) {
+          const arkitWeights: Record<string, number> = ext
+            ? ext
+            : (visemeAndEmotionToArkit(
+                { jawOpen: curJawOpen, mouthWidth: curMouthWidth },
+                st.emotionTag,
+                st.isSpeaking,
+                blinkAmount
+              ) as unknown as Record<string, number>);
 
-      leftBrow.position.y = 0.195 + curBrowHeight;
-      rightBrow.position.y = 0.195 + curBrowHeight;
-      leftBrow.rotation.z = Math.PI / 2 + 0.08 - curBrowTilt;
-      rightBrow.rotation.z = Math.PI / 2 - 0.08 + curBrowTilt;
+          for (const entry of morphMeshesRef.current) {
+            const influences = entry.mesh.morphTargetInfluences;
+            if (!influences) continue;
+            for (const [key, val] of Object.entries(arkitWeights)) {
+              const idx = entry.lowerDict[key.toLowerCase()];
+              if (idx !== undefined && typeof val === 'number') {
+                influences[idx] = THREE.MathUtils.damp(influences[idx] ?? 0, val, 20, dt);
+              }
+            }
+            // Ensure gentle autonomous blink even if external stream omits EyeBlink
+            if (!ext) {
+              const bLeft = entry.lowerDict['eyeblinkleft'];
+              const bRight = entry.lowerDict['eyeblinkright'];
+              if (bLeft !== undefined) influences[bLeft] = blinkAmount;
+              if (bRight !== undefined) influences[bRight] = blinkAmount;
+            }
+          }
+        }
+      }
 
-      leftCheek.position.y = -0.08 + curSmile * 0.022;
-      rightCheek.position.y = -0.08 + curSmile * 0.022;
-      cheekMat.opacity = 0.22 + Math.max(0, curSmile) * 0.28;
+      if (!customContainer.visible && avatarRoot.visible) {
+        torsoGroup.position.y = Math.sin(elapsed * 1.3) * 0.012;
+        headGroup.position.y = 0.14 + Math.sin(elapsed * 1.3) * 0.014;
+        headGroup.rotation.set(curHeadX, curHeadY, curHeadZ);
 
-      // Apply Viseme Lip & Jaw Shapes
-      mouthGroup.scale.x = curMouthWidth + Math.max(0, curSmile) * 0.16;
-      upperLip.position.y = 0.014 + curJawOpen * 0.014 + curSmile * 0.008;
-      lowerLip.position.y = -0.014 - curJawOpen * 0.055 + curSmile * 0.004;
-      mouthCavity.scale.y = 0.12 + curJawOpen * 0.95;
-      mouthCavity.position.y = -curJawOpen * 0.018;
-      upperTeeth.visible = curJawOpen > 0.12 || curSmile > 0.4;
+        leftEye.rotation.set(curEyeY, -Math.PI / 2 + curEyeX, 0);
+        rightEye.rotation.set(curEyeY, -Math.PI / 2 + curEyeX, 0);
+
+        const lidRot = -0.45 + blinkAmount * 1.45;
+        leftUpperLid.rotation.x = lidRot;
+        rightUpperLid.rotation.x = lidRot;
+
+        leftBrow.position.y = 0.195 + curBrowHeight;
+        rightBrow.position.y = 0.195 + curBrowHeight;
+        leftBrow.rotation.z = Math.PI / 2 + 0.08 - curBrowTilt;
+        rightBrow.rotation.z = Math.PI / 2 - 0.08 + curBrowTilt;
+
+        leftCheek.position.y = -0.08 + curSmile * 0.022;
+        rightCheek.position.y = -0.08 + curSmile * 0.022;
+        cheekMat.opacity = 0.22 + Math.max(0, curSmile) * 0.28;
+
+        // Apply Viseme Lip & Jaw Shapes
+        mouthGroup.scale.x = curMouthWidth + Math.max(0, curSmile) * 0.16;
+        upperLip.position.y = 0.014 + curJawOpen * 0.014 + curSmile * 0.008;
+        lowerLip.position.y = -0.014 - curJawOpen * 0.055 + curSmile * 0.004;
+        mouthCavity.scale.y = 0.12 + curJawOpen * 0.95;
+        mouthCavity.position.y = -curJawOpen * 0.018;
+        upperTeeth.visible = curJawOpen > 0.12 || curSmile > 0.4;
+      }
 
       renderer.render(scene, camera);
 
@@ -630,8 +724,105 @@ export const ThreeHumanAvatarStage: React.FC<ThreeHumanAvatarStageProps> = ({
       if (renderer.domElement.parentNode === container) {
         container.removeChild(renderer.domElement);
       }
+      rendererRef.current = null;
+      customRootRef.current = null;
+      builtInRootRef.current = null;
+      morphMeshesRef.current = [];
     };
   }, []);
+
+  // Load or clear Hyper3D ChatAvatar (.glb / .gltf / .fbx / .zip) model dynamically without recreating WebGLRenderer
+  useEffect(() => {
+    const customContainer = customRootRef.current;
+    const builtInRoot = builtInRootRef.current;
+    const renderer = rendererRef.current;
+    if (!customContainer || !builtInRoot || !renderer) return;
+
+    const disposeMaterialTextures = (mat: THREE.Material) => {
+      const candidate = mat as unknown as Record<string, unknown>;
+      for (const value of Object.values(candidate)) {
+        if (value && typeof value === 'object' && 'isTexture' in value) {
+          (value as THREE.Texture).dispose();
+        }
+      }
+      mat.dispose();
+    };
+
+    const clearCustom = () => {
+      morphMeshesRef.current = [];
+      while (customContainer.children.length > 0) {
+        const child = customContainer.children[0];
+        customContainer.remove(child);
+        child.traverse((obj) => {
+          if ((obj as THREE.Mesh).isMesh) {
+            const m = obj as THREE.Mesh;
+            m.geometry.dispose();
+            if (Array.isArray(m.material)) {
+              m.material.forEach(disposeMaterialTextures);
+            } else if (m.material) {
+              disposeMaterialTextures(m.material);
+            }
+          }
+        });
+      }
+      customContainer.visible = false;
+      builtInRoot.visible = true;
+    };
+
+    if (!customAvatarFiles || customAvatarFiles.length === 0) {
+      loadedFilesRef.current = null;
+      clearCustom();
+      return;
+    }
+
+    if (loadedFilesRef.current === customAvatarFiles) return;
+    loadedFilesRef.current = customAvatarFiles;
+
+    let cancelled = false;
+
+    void loadCustomAvatarFiles(customAvatarFiles, renderer)
+      .then((loaded) => {
+        if (cancelled) return;
+        clearCustom();
+
+        const root = loaded.scene;
+        const box = new THREE.Box3().setFromObject(root);
+        if (!box.isEmpty()) {
+          const size = new THREE.Vector3();
+          const center = new THREE.Vector3();
+          box.getSize(size);
+          box.getCenter(center);
+
+          const maxDim = Math.max(size.x, size.y, size.z) || 1;
+          const scale = 1.45 / maxDim;
+          root.scale.setScalar(scale);
+          root.position.set(
+            -center.x * scale,
+            0.16 - center.y * scale,
+            -center.z * scale
+          );
+        }
+
+        morphMeshesRef.current = loaded.morphMeshes;
+        customContainer.add(root);
+        customContainer.visible = true;
+        builtInRoot.visible = false;
+        onAvatarModelLoaded?.(loaded.morphCount);
+      })
+      .catch((err: unknown) => {
+        if (cancelled) return;
+        clearCustom();
+        const detail =
+          err instanceof Error && err.message
+            ? err.message
+            : 'Failed to parse 3D avatar file.';
+        onAvatarModelError?.(detail);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [customAvatarFiles, onAvatarModelLoaded, onAvatarModelError]);
 
   const emotionLabel =
     emotionTag === 'SMILE'
@@ -653,6 +844,14 @@ export const ThreeHumanAvatarStage: React.FC<ThreeHumanAvatarStageProps> = ({
             ? 'Listening'
             : 'Idle (Eye Contact)';
 
+  const customerStageLabel = isSpeaking
+    ? 'Speaking'
+    : isThinking
+      ? 'One moment...'
+      : isListening
+        ? 'Listening...'
+        : 'Ready to assist';
+
   return (
     <div
       className={`relative flex flex-col justify-between bg-[#090D16] border border-[#1E2636] rounded-lg overflow-hidden select-none ${
@@ -661,30 +860,57 @@ export const ThreeHumanAvatarStage: React.FC<ThreeHumanAvatarStageProps> = ({
     >
       {/* Static Top HUD Bar (No backdrop-filter over WebGL) */}
       <div className="flex flex-wrap items-center justify-between gap-2 px-5 py-3 border-b border-[#1E2636] bg-[#0B0E17]">
-        <div className="flex items-center gap-2.5 text-xs font-mono text-slate-400">
-          <span className="text-slate-100 font-medium">{receptionistName}</span>
-          <span aria-hidden="true">·</span>
-          <span>{receptionistTitle}</span>
-          <span aria-hidden="true">·</span>
-          <span className="text-cyan-300">{companyName}</span>
-        </div>
-        <div className="flex items-center gap-3 text-xs font-mono">
-          <span className="text-slate-300">[{emotionTag}] {emotionLabel}</span>
-          <span aria-hidden="true" className="text-slate-600">·</span>
-          <span
-            className={
-              isSpeaking
-                ? 'text-emerald-400'
-                : isThinking
-                  ? 'text-amber-400'
-                  : isListening
-                    ? 'text-cyan-400'
-                    : 'text-slate-400'
-            }
-          >
-            {stageLabel}
-          </span>
-        </div>
+        {customerFacing ? (
+          <>
+            <div className="flex items-center gap-2.5 text-sm text-slate-200">
+              <span className="font-display font-medium text-slate-100">{receptionistName}</span>
+              <span aria-hidden="true" className="text-slate-600">·</span>
+              <span className="text-slate-400 text-xs">{receptionistTitle}</span>
+            </div>
+            <div className="text-xs font-medium">
+              <span
+                className={
+                  isSpeaking
+                    ? 'text-emerald-300'
+                    : isThinking
+                      ? 'text-amber-300'
+                      : isListening
+                        ? 'text-cyan-300'
+                        : 'text-slate-400'
+                }
+              >
+                {customerStageLabel}
+              </span>
+            </div>
+          </>
+        ) : (
+          <>
+            <div className="flex items-center gap-2.5 text-xs font-mono text-slate-400">
+              <span className="text-slate-100 font-medium">{receptionistName}</span>
+              <span aria-hidden="true">·</span>
+              <span>{receptionistTitle}</span>
+              <span aria-hidden="true">·</span>
+              <span className="text-cyan-300">{companyName}</span>
+            </div>
+            <div className="flex items-center gap-3 text-xs font-mono">
+              <span className="text-slate-300">[{emotionTag}] {emotionLabel}</span>
+              <span aria-hidden="true" className="text-slate-600">·</span>
+              <span
+                className={
+                  isSpeaking
+                    ? 'text-emerald-400'
+                    : isThinking
+                      ? 'text-amber-400'
+                      : isListening
+                        ? 'text-cyan-400'
+                        : 'text-slate-400'
+                }
+              >
+                {stageLabel}
+              </span>
+            </div>
+          </>
+        )}
       </div>
 
       {/* Dedicated Isolated WebGL Mount Container */}
@@ -701,7 +927,11 @@ export const ThreeHumanAvatarStage: React.FC<ThreeHumanAvatarStageProps> = ({
         }}
         aria-label={`3D Human Receptionist ${receptionistName} for ${companyName}`}
         className={`w-full cursor-pointer focus-visible:outline-2 focus-visible:outline-cyan-400 ${
-          isKioskMode ? 'flex-1 min-h-[420px]' : 'h-[390px]'
+          isKioskMode
+            ? 'flex-1 min-h-[420px]'
+            : customerFacing
+              ? 'h-[400px] sm:h-[440px] lg:h-[470px]'
+              : 'h-[370px]'
         }`}
       />
     </div>
