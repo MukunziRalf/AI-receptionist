@@ -142,7 +142,7 @@ export class HardwareServoController {
   }
 }
 
-export const ARDUINO_SERVO_SKETCH = `// Lumen Receptionist 4-Channel Servo Receiver (115200 baud)
+export const ARDUINO_SERVO_SKETCH = `// AI Receptionist 4-Channel Servo Receiver (115200 baud)
 // Packet format from browser Web Serial: S:<yaw>,<pitch>,<jaw>,<brow>\\n
 #include <Servo.h>
 

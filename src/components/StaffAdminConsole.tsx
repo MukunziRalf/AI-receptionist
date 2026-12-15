@@ -172,6 +172,7 @@ interface StaffAdminConsoleProps {
   speechDurationMs: number;
   speechStartedAt: number;
   liveAudioJawOpen?: number;
+  isAudioDriven?: boolean;
   externalArkitFrame: Record<string, number> | null;
   onAvatarModelLoaded: (morphCount: number) => void;
   onAvatarModelError: (msg: string) => void;
@@ -545,6 +546,7 @@ export const StaffAdminConsole: React.FC<StaffAdminConsoleProps> = (props) => {
             speechDurationMs={props.speechDurationMs}
             speechStartedAt={props.speechStartedAt}
             liveAudioJawOpen={props.liveAudioJawOpen ?? 0}
+            isAudioDriven={props.isAudioDriven ?? false}
             externalArkitFrame={props.externalArkitFrame}
             avatarMode={props.avatarMode}
             portraitImageUrl={props.portraitImageUrl}

@@ -161,6 +161,9 @@ function extractApiErrorInfo(error: unknown): { status: number; message: string;
         if (parsed.error.status === 'RESOURCE_EXHAUSTED' || status === 429) {
           code = 'QUOTA_EXHAUSTED';
           status = 429;
+        } else if (parsed.error.status === 'UNAVAILABLE' || status === 503) {
+          code = 'HIGH_DEMAND';
+          status = 503;
         }
       }
     } catch {
@@ -171,6 +174,9 @@ function extractApiErrorInfo(error: unknown): { status: number; message: string;
   if (status !== 429 && /429|RESOURCE_EXHAUSTED|quota exceeded/i.test(raw)) {
     status = 429;
     code = 'QUOTA_EXHAUSTED';
+  } else if (/503|UNAVAILABLE|high demand|overloaded/i.test(raw)) {
+    status = 503;
+    code = 'HIGH_DEMAND';
   } else if (/PERMISSION_DENIED|API_KEY_INVALID|403/.test(raw)) {
     status = 403;
     code = 'API_KEY_ERROR';
@@ -410,8 +416,15 @@ function extractApiErrorInfo(error: unknown): { status: number; message: string;
         });
       } catch (primaryErr: unknown) {
         const primaryInfo = extractApiErrorInfo(primaryErr);
-        if (primaryInfo.status === 429) {
-          console.warn('gemini-4-hydrogen quota reached; falling back to gemini-3.5-flash-lite.');
+        if (
+          primaryInfo.status === 429 ||
+          primaryInfo.status === 503 ||
+          primaryInfo.code === 'HIGH_DEMAND' ||
+          /high demand|unavailable|overloaded|503|429/i.test(primaryInfo.message)
+        ) {
+          console.warn(
+            `gemini-4-hydrogen unavailable (${primaryInfo.status}); falling back to gemini-3.5-flash-lite.`
+          );
           response = await ai.models.generateContent({
             model: 'gemini-3.5-flash-lite',
             contents: promptContent,
@@ -912,7 +925,7 @@ function extractApiErrorInfo(error: unknown): { status: number; message: string;
   });
 
   httpServer.listen(PORT, '0.0.0.0', () => {
-    console.log(`Lumen Hotel Receptionist server running on http://0.0.0.0:${PORT}`);
+    console.log(`AI Receptionist server running on http://0.0.0.0:${PORT}`);
   });
 }
 

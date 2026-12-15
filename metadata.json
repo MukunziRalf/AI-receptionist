@@ -1,5 +1,5 @@
 {
-  "name": "Lumen Companion",
+  "name": "AI Receptionist",
   "description": "Interactive 3D AI hotel receptionist with human facial reactions, custom hotel knowledge training, multilingual voice booking, and offline local speech processing.",
   "requestFramePermissions": ["microphone"],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]

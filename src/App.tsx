@@ -322,6 +322,7 @@ export default function App() {
   );
   const [isDetectingPortrait, setIsDetectingPortrait] = useState<boolean>(false);
   const [liveAudioJawOpen, setLiveAudioJawOpen] = useState<number>(0);
+  const [isAudioDriven, setIsAudioDriven] = useState<boolean>(false);
 
   const [customAvatarFiles, setCustomAvatarFiles] = useState<File[] | null>(null);
   const [customAvatarName, setCustomAvatarName] = useState<string | null>(null);
@@ -334,6 +335,10 @@ export default function App() {
   const liveInputBufferRef = useRef<string>('');
   const liveReplyIdRef = useRef<string | null>(null);
   const audioPlayerRef = useRef<HTMLAudioElement | null>(null);
+  const ttsCtxRef = useRef<AudioContext | null>(null);
+  const ttsSourceRef = useRef<AudioBufferSourceNode | null>(null);
+  const ttsRafRef = useRef<number>(0);
+  const ttsAbortRef = useRef<AbortController | null>(null);
   const lastProsodyReadingAt = useRef<number>(0);
   const servoControllerRef = useRef<HardwareServoController>(new HardwareServoController());
   const speechTurnStartedAt = useRef<number>(Date.now());
@@ -529,21 +534,63 @@ export default function App() {
     expressionIntensity,
   ]);
 
-  // Clean up Python Audio2Face WebSocket on unmount
+  // Clean up Python Audio2Face WebSocket and TTS playback on unmount
   useEffect(() => {
     return () => {
       pythonWsRef.current?.close();
+      ttsAbortRef.current?.abort();
+      if (ttsRafRef.current) cancelAnimationFrame(ttsRafRef.current);
+      try {
+        ttsSourceRef.current?.stop();
+      } catch {
+        // Ignore already stopped source
+      }
+      if (ttsCtxRef.current && ttsCtxRef.current.state !== 'closed') {
+        void ttsCtxRef.current.close();
+      }
     };
+  }, []);
+
+  const stopActiveTtsPlayback = useCallback(() => {
+    ttsAbortRef.current?.abort();
+    ttsAbortRef.current = null;
+    if (ttsRafRef.current) {
+      cancelAnimationFrame(ttsRafRef.current);
+      ttsRafRef.current = 0;
+    }
+    if (ttsSourceRef.current) {
+      try {
+        ttsSourceRef.current.onended = null;
+        ttsSourceRef.current.stop();
+        ttsSourceRef.current.disconnect();
+      } catch {
+        // Ignore already stopped source
+      }
+      ttsSourceRef.current = null;
+    }
+    if (audioPlayerRef.current) {
+      audioPlayerRef.current.onplaying = null;
+      audioPlayerRef.current.onended = null;
+      audioPlayerRef.current.onerror = null;
+      audioPlayerRef.current.pause();
+      audioPlayerRef.current = null;
+    }
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      window.speechSynthesis.cancel();
+    }
+    setLiveAudioJawOpen(0);
+    setIsAudioDriven(false);
+    setIsSpeaking(false);
   }, []);
 
   const speakResponse = useCallback(
     async (text: string, langCode: string) => {
+      stopActiveTtsPlayback();
       const { cleanText } = parseAndStripEmotionTag(text);
       const timeline = textToVisemeTimeline(cleanText);
       const estDuration = Math.max(1100, cleanText.length * 62);
       setVisemeTimeline(timeline);
       setSpeechDurationMs(estDuration);
-      setSpeechStartedAt(Date.now());
 
       if (!autoSpeak) {
         setPipelineStage(isMicActive && continuousLoop ? 'input_stt' : 'idle');
@@ -560,48 +607,124 @@ export default function App() {
       setPipelineStage('voice_tts');
 
       const finishSpeaking = () => {
+        if (ttsRafRef.current) {
+          cancelAnimationFrame(ttsRafRef.current);
+          ttsRafRef.current = 0;
+        }
+        setLiveAudioJawOpen(0);
+        setIsAudioDriven(false);
         setIsSpeaking(false);
         setPipelineStage(isMicActive && continuousLoop ? 'input_stt' : 'idle');
       };
 
       if (effectiveEngine === 'cloud' || effectiveEngine === 'gemini_live') {
+        const controller = new AbortController();
+        ttsAbortRef.current = controller;
+        const timeoutId = window.setTimeout(() => controller.abort(), 5000);
         try {
-          setIsSpeaking(true);
-          setSpeechStartedAt(Date.now());
           const res = await fetch('/api/companion/tts', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
+            signal: controller.signal,
             body: JSON.stringify({
               text: cleanText,
               voiceName,
               style: `Speak in ${langMeta.name} as a poised ${voiceGender} hotel receptionist with warmth ${personality.warmth}/100`,
             }),
           });
+          window.clearTimeout(timeoutId);
           if (!res.ok) throw new Error('Cloud TTS unavailable');
           const data = (await res.json()) as { audioBase64?: string };
+          if (controller.signal.aborted) return;
+
           if (data.audioBase64) {
             setTimings((prev) => ({
               ...prev,
               ttsLastMs: Math.round(performance.now() - ttsStart),
             }));
-            setPipelineStage('output_servo');
-            if (audioPlayerRef.current) {
-              audioPlayerRef.current.pause();
-            }
-            const audio = new Audio(`data:audio/wav;base64,${data.audioBase64}`);
-            audioPlayerRef.current = audio;
-            audio.onloadedmetadata = () => {
-              if (audio.duration && Number.isFinite(audio.duration)) {
-                setSpeechDurationMs(Math.round(audio.duration * 1000));
+
+            // Decode and drive lip-sync directly from the real audio waveform so voice & mouth are locked together
+            try {
+              const AudioCtx =
+                window.AudioContext ||
+                (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+              if (!ttsCtxRef.current || ttsCtxRef.current.state === 'closed') {
+                ttsCtxRef.current = new AudioCtx();
               }
-            };
-            audio.onended = finishSpeaking;
-            audio.onerror = finishSpeaking;
-            setSpeechStartedAt(Date.now());
-            await audio.play();
-            return;
+              const ctx = ttsCtxRef.current;
+              if (ctx.state === 'suspended') {
+                await ctx.resume();
+              }
+              const binary = atob(data.audioBase64);
+              const bytes = new Uint8Array(binary.length);
+              for (let i = 0; i < binary.length; i++) {
+                bytes[i] = binary.charCodeAt(i);
+              }
+              const audioBuffer = await ctx.decodeAudioData(bytes.buffer.slice(0));
+              if (controller.signal.aborted) return;
+
+              const source = ctx.createBufferSource();
+              source.buffer = audioBuffer;
+              const analyser = ctx.createAnalyser();
+              analyser.fftSize = 256;
+              source.connect(analyser);
+              analyser.connect(ctx.destination);
+              ttsSourceRef.current = source;
+
+              const timeData = new Uint8Array(analyser.fftSize);
+              const measureLoop = () => {
+                if (ttsSourceRef.current !== source) return;
+                analyser.getByteTimeDomainData(timeData);
+                let sumSq = 0;
+                for (let i = 0; i < timeData.length; i++) {
+                  const n = (timeData[i] - 128) / 128;
+                  sumSq += n * n;
+                }
+                const rms = Math.sqrt(sumSq / timeData.length);
+                const jawOpen = Math.min(0.95, Math.max(0, (rms - 0.014) * 5.2));
+                setLiveAudioJawOpen(jawOpen);
+                ttsRafRef.current = requestAnimationFrame(measureLoop);
+              };
+
+              setSpeechDurationMs(Math.round(audioBuffer.duration * 1000));
+              setSpeechStartedAt(Date.now());
+              setPipelineStage('output_servo');
+              setIsAudioDriven(true);
+              setIsSpeaking(true);
+              source.onended = () => {
+                if (ttsSourceRef.current === source) {
+                  ttsSourceRef.current = null;
+                  finishSpeaking();
+                }
+              };
+              source.start(0);
+              ttsRafRef.current = requestAnimationFrame(measureLoop);
+              return;
+            } catch {
+              // Fallback to HTMLAudioElement, keeping lips still until audio.onplaying fires
+              const audio = new Audio(`data:audio/wav;base64,${data.audioBase64}`);
+              audioPlayerRef.current = audio;
+              audio.onloadedmetadata = () => {
+                if (audio.duration && Number.isFinite(audio.duration)) {
+                  setSpeechDurationMs(Math.round(audio.duration * 1000));
+                }
+              };
+              audio.onplaying = () => {
+                setSpeechStartedAt(Date.now());
+                setPipelineStage('output_servo');
+                setIsAudioDriven(false);
+                setIsSpeaking(true);
+              };
+              audio.onended = finishSpeaking;
+              audio.onerror = finishSpeaking;
+              await audio.play();
+              return;
+            }
           }
         } catch {
+          window.clearTimeout(timeoutId);
+          setLiveAudioJawOpen(0);
+          setIsAudioDriven(false);
           setIsSpeaking(false);
         }
       }
@@ -616,6 +739,7 @@ export default function App() {
             ttsLastMs: Math.round(performance.now() - ttsStart),
           }));
           setSpeechStartedAt(Date.now());
+          setIsAudioDriven(false);
           setIsSpeaking(true);
           setPipelineStage('output_servo');
         },
@@ -634,6 +758,7 @@ export default function App() {
       personality.expressiveness,
       isMicActive,
       continuousLoop,
+      stopActiveTtsPlayback,
     ]
   );
 
@@ -924,8 +1049,16 @@ export default function App() {
 
           const data = await response.json();
           if (!response.ok) {
-            // Seamless automatic failover to local hotel receptionist RAG if cloud quota is hit
-            if (response.status === 429 || data.code === 'QUOTA_EXHAUSTED') {
+            // Seamless automatic failover to local hotel receptionist RAG on quota OR high-demand 503 spikes
+            const errStr = String(data.error || '');
+            if (
+              response.status === 429 ||
+              response.status === 503 ||
+              response.status >= 500 ||
+              data.code === 'QUOTA_EXHAUSTED' ||
+              data.code === 'HIGH_DEMAND' ||
+              /high demand|unavailable|overloaded|quota/i.test(errStr)
+            ) {
               const fallbackResult = ragEnabled
                 ? generateLocalRagReply(
                     text,
@@ -1141,6 +1274,7 @@ export default function App() {
           },
           onAudioLevel: (jawOpen01, speaking) => {
             setLiveAudioJawOpen(jawOpen01);
+            setIsAudioDriven(speaking);
             setIsSpeaking(speaking);
             setProsody((prev) => ({
               ...prev,
@@ -2013,6 +2147,7 @@ export default function App() {
         speechDurationMs={speechDurationMs}
         speechStartedAt={speechStartedAt}
         liveAudioJawOpen={liveAudioJawOpen}
+        isAudioDriven={isAudioDriven}
         externalArkitFrame={externalArkitFrame}
         onAvatarModelLoaded={handleAvatarModelLoaded}
         onAvatarModelError={handleAvatarModelError}
@@ -2052,6 +2187,7 @@ export default function App() {
         speechDurationMs={speechDurationMs}
         speechStartedAt={speechStartedAt}
         liveAudioJawOpen={liveAudioJawOpen}
+        isAudioDriven={isAudioDriven}
         externalArkitFrame={externalArkitFrame}
         avatarMode={avatarMode}
         portraitImageUrl={portraitImageUrl}

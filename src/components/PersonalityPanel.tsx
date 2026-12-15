@@ -59,7 +59,7 @@ export const PersonalityPanel: React.FC<PersonalityPanelProps> = ({
           maxLength={24}
           value={traits.companionName}
           onChange={(e) => onChange({ ...traits, companionName: e.target.value })}
-          placeholder="Lumen"
+          placeholder="Elena"
           className="w-full px-3 py-2 text-sm bg-[#07090E] border border-[#1E2636] rounded text-slate-100 focus:outline-none focus:border-cyan-500"
         />
       </div>

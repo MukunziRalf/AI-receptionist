@@ -35,6 +35,7 @@ interface ThreeHumanAvatarStageProps {
   speechDurationMs: number;
   speechStartedAt: number;
   liveAudioJawOpen?: number;
+  isAudioDriven?: boolean;
   externalArkitFrame?: Record<string, number> | null;
   avatarMode?: AvatarMode;
   portraitImageUrl?: string | null;
@@ -65,6 +66,7 @@ export const ThreeHumanAvatarStage: React.FC<ThreeHumanAvatarStageProps> = ({
   speechDurationMs,
   speechStartedAt,
   liveAudioJawOpen = 0,
+  isAudioDriven = false,
   externalArkitFrame = null,
   avatarMode = 'studio_portrait',
   portraitImageUrl = null,
@@ -98,6 +100,7 @@ export const ThreeHumanAvatarStage: React.FC<ThreeHumanAvatarStageProps> = ({
     speechDurationMs,
     speechStartedAt,
     liveAudioJawOpen,
+    isAudioDriven,
     externalArkitFrame,
     avatarMode,
     gazeX: 0,
@@ -115,6 +118,7 @@ export const ThreeHumanAvatarStage: React.FC<ThreeHumanAvatarStageProps> = ({
     speechDurationMs,
     speechStartedAt,
     liveAudioJawOpen,
+    isAudioDriven,
     externalArkitFrame,
     avatarMode,
   };
@@ -465,6 +469,9 @@ export const ThreeHumanAvatarStage: React.FC<ThreeHumanAvatarStageProps> = ({
         if (typeof ext.EyeBlinkLeft === 'number' && ext.EyeBlinkLeft > 0.2) {
           blinkAmount = Math.max(blinkAmount, ext.EyeBlinkLeft);
         }
+      } else if (st.isSpeaking && st.isAudioDriven) {
+        targetJaw = Math.min(0.95, Math.max(0, st.liveAudioJawOpen));
+        targetWidth = 0.9 + Math.sin(elapsed * 10.5) * 0.12 + targetJaw * 0.14;
       } else if (st.isSpeaking && st.liveAudioJawOpen > 0.02) {
         targetJaw = Math.min(0.92, Math.max(0.05, st.liveAudioJawOpen));
         targetWidth = 0.88 + Math.sin(elapsed * 11.5) * 0.14 + targetJaw * 0.15;

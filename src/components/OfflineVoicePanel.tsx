@@ -309,7 +309,7 @@ export const OfflineVoicePanel: React.FC<OfflineVoicePanelProps> = ({
               type="text"
               value={newPhrase}
               onChange={(e) => setNewPhrase(e.target.value)}
-              placeholder="Spoken cue (e.g. Hey Lumen)"
+              placeholder="Spoken cue (e.g. Hey Elena)"
               className="px-2.5 py-1.5 text-xs bg-[#0B0E17] border border-[#1E2636] rounded text-slate-100 focus:outline-none focus:border-cyan-500"
             />
             <select

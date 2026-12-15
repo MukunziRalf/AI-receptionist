@@ -45,6 +45,7 @@ interface CustomerDeskViewProps {
   speechDurationMs: number;
   speechStartedAt: number;
   liveAudioJawOpen?: number;
+  isAudioDriven?: boolean;
   externalArkitFrame: Record<string, number> | null;
   avatarMode: AvatarMode;
   portraitImageUrl: string | null;
@@ -91,6 +92,7 @@ export const CustomerDeskView: React.FC<CustomerDeskViewProps> = ({
   speechDurationMs,
   speechStartedAt,
   liveAudioJawOpen = 0,
+  isAudioDriven = false,
   externalArkitFrame,
   avatarMode,
   portraitImageUrl,
@@ -235,6 +237,7 @@ export const CustomerDeskView: React.FC<CustomerDeskViewProps> = ({
           speechDurationMs={speechDurationMs}
           speechStartedAt={speechStartedAt}
           liveAudioJawOpen={liveAudioJawOpen}
+          isAudioDriven={isAudioDriven}
           externalArkitFrame={externalArkitFrame}
           avatarMode={avatarMode}
           portraitImageUrl={portraitImageUrl}
