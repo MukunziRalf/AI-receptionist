@@ -134,7 +134,7 @@ export async function startLocalMicrophonePipeline(
     audio: {
       echoCancellation: true,
       noiseSuppression: true,
-      autoGainControl: true,
+      autoGainControl: false,
     },
   });
 
@@ -156,6 +156,8 @@ export async function startLocalMicrophonePipeline(
   let speechBuffer: number[][] = [];
   let silenceFrames = 0;
   let rmsHistory: number[] = [];
+  let noiseFloorRms = 0.012;
+  let lastForegroundAt = 0;
 
   const tick = (now: number) => {
     if (!active) return;
@@ -169,14 +171,37 @@ export async function startLocalMicrophonePipeline(
     }
     const rms = Math.sqrt(sumSq / timeDomain.length);
     const volumeDb = rms > 0.0001 ? Math.max(-60, 20 * Math.log10(rms)) : -60;
-    const speaking = rms > 0.025;
+
+    // Focus on primary human speech band (~250Hz - 3.4kHz) to reject low rumble & distant background noise
+    const binHz = ctx.sampleRate / analyser.fftSize;
+    const minVocalBin = Math.max(1, Math.floor(250 / binHz));
+    const maxVocalBin = Math.min(freqDomain.length - 1, Math.ceil(3400 / binHz));
+    let vocalMag = 0;
+    let totalMag = 0;
+    for (let i = 0; i < freqDomain.length; i++) {
+      totalMag += freqDomain[i];
+      if (i >= minVocalBin && i <= maxVocalBin) {
+        vocalMag += freqDomain[i];
+      }
+    }
+    const vocalRatio = totalMag > 0 ? vocalMag / totalMag : 0;
+
+    const foregroundThreshold = Math.max(0.024, noiseFloorRms * 2.25);
+    if (rms < foregroundThreshold * 0.85) {
+      noiseFloorRms = Math.min(0.05, Math.max(0.006, noiseFloorRms * 0.96 + rms * 0.04));
+    }
+
+    const rawForeground = rms >= foregroundThreshold && vocalRatio >= 0.25;
+    if (rawForeground) {
+      lastForegroundAt = now;
+    }
+    const speaking = rawForeground || now - lastForegroundAt < 220;
 
     // Spectral centroid
     let weightedSum = 0;
-    let magSum = 0;
+    let magSum = totalMag;
     for (let i = 0; i < freqDomain.length; i++) {
       weightedSum += i * freqDomain[i];
-      magSum += freqDomain[i];
     }
     const spectralCentroid =
       magSum > 0 ? Math.min(1, weightedSum / magSum / (freqDomain.length * 0.4)) : 0;

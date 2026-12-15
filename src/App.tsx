@@ -48,7 +48,6 @@ import {
   createHotelReservationRecord,
   DEFAULT_HOTEL_ROOMS,
   DEFAULT_HOTEL_TRAINING,
-  retrieveChunksHybrid,
   retrieveChunksLocal,
   type BusinessProfile,
   type HotelTrainingFields,
@@ -342,6 +341,9 @@ export default function App() {
   const ttsSourceRef = useRef<AudioBufferSourceNode | null>(null);
   const ttsRafRef = useRef<number>(0);
   const ttsAbortRef = useRef<AbortController | null>(null);
+  const ttsCooldownUntilRef = useRef<number>(0);
+  const lastForegroundVoiceAtRef = useRef<number>(0);
+  const foregroundSamplesSeenRef = useRef<boolean>(false);
   const chatAbortRef = useRef<AbortController | null>(null);
   const namesByGenderRef = useRef<{ female: string; male: string }>({
     female:
@@ -644,10 +646,13 @@ export default function App() {
         setPipelineStage(isMicActive && continuousLoop ? 'input_stt' : 'idle');
       };
 
-      if (effectiveEngine === 'cloud' || effectiveEngine === 'gemini_live') {
+      if (
+        (effectiveEngine === 'cloud' || effectiveEngine === 'gemini_live') &&
+        Date.now() >= ttsCooldownUntilRef.current
+      ) {
         const controller = new AbortController();
         ttsAbortRef.current = controller;
-        const timeoutId = window.setTimeout(() => controller.abort(), 8000);
+        const timeoutId = window.setTimeout(() => controller.abort(), 3500);
         try {
           const res = await fetch('/api/companion/tts', {
             method: 'POST',
@@ -660,6 +665,10 @@ export default function App() {
             }),
           });
           window.clearTimeout(timeoutId);
+          if (res.status === 429) {
+            ttsCooldownUntilRef.current = Date.now() + 60_000;
+            throw new Error('Cloud TTS quota reached');
+          }
           if (!res.ok) throw new Error('Cloud TTS unavailable');
           const data = (await res.json()) as { audioBase64?: string };
           if (controller.signal.aborted) return;
@@ -883,30 +892,7 @@ export default function App() {
       try {
         let retrievedChunks: RetrievedChunk[] = [];
         if (ragEnabled) {
-          let queryEmbedding: number[] | null = null;
-          if (
-            processingMode === 'hybrid' &&
-            businessProfile.chunks.some((c) => c.embedding && c.embedding.length > 0)
-          ) {
-            try {
-              const embRes = await fetch('/api/rag/embed', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                signal: chatController.signal,
-                body: JSON.stringify({ texts: [text] }),
-              });
-              if (embRes.ok) {
-                const embData = (await embRes.json()) as { embeddings?: number[][] };
-                queryEmbedding = embData.embeddings?.[0] ?? null;
-              }
-            } catch {
-              // Fall back seamlessly to local lexical scoring
-            }
-          }
-          if (chatController.signal.aborted) return;
-          retrievedChunks = queryEmbedding
-            ? retrieveChunksHybrid(text, queryEmbedding, businessProfile.chunks, 4)
-            : retrieveChunksLocal(text, businessProfile.chunks, 4);
+          retrievedChunks = retrieveChunksLocal(text, businessProfile.chunks, 4);
           setLastRetrieved(retrievedChunks);
         }
 
@@ -1064,7 +1050,7 @@ export default function App() {
                 arousal: localEmo.arousal,
                 note: localEmo.note,
               },
-              history: messages.slice(-10).map((m) => ({
+              history: messages.slice(-4).map((m) => ({
                 role: m.role,
                 text: m.text,
               })),
@@ -1293,6 +1279,8 @@ export default function App() {
     geminiLiveRef.current = null;
     liveInputBufferRef.current = '';
     liveReplyIdRef.current = null;
+    lastForegroundVoiceAtRef.current = 0;
+    foregroundSamplesSeenRef.current = false;
     setLiveAudioJawOpen(0);
     setIsAudioDriven(false);
     setIsSpeaking(false);
@@ -1307,6 +1295,8 @@ export default function App() {
     if (isMicActive) return;
     stopActiveTtsPlayback();
     setErrorBanner(null);
+    lastForegroundVoiceAtRef.current = 0;
+    foregroundSamplesSeenRef.current = false;
 
     if (processingMode === 'hybrid' && voiceEngine === 'gemini_live') {
       try {
@@ -1445,8 +1435,12 @@ export default function App() {
       const pipeline = await startLocalMicrophonePipeline(
         (metrics) => {
           setProsody(metrics);
-          if (metrics.speaking && speechTurnStartedAt.current === 0) {
-            speechTurnStartedAt.current = Date.now();
+          if (metrics.speaking) {
+            lastForegroundVoiceAtRef.current = Date.now();
+            foregroundSamplesSeenRef.current = true;
+            if (speechTurnStartedAt.current === 0) {
+              speechTurnStartedAt.current = Date.now();
+            }
           }
           if (metrics.speaking && metrics.pitchHz > 0 && Date.now() - lastProsodyReadingAt.current > 2400) {
             lastProsodyReadingAt.current = Date.now();
@@ -1476,19 +1470,36 @@ export default function App() {
         langMeta.speechLocale,
         processingMode === 'offline',
         (interim) => {
-          setInterimTranscript(interim);
-          if (interim.trim().length >= 2) {
-            stopTtsRef.current();
-            setPipelineStage('input_stt');
+          const trimmed = interim.trim();
+          const hasRecentForeground =
+            !foregroundSamplesSeenRef.current || Date.now() - lastForegroundVoiceAtRef.current < 1500;
+          if (hasRecentForeground) {
+            setInterimTranscript(interim);
+            if (trimmed.length >= 5) {
+              stopTtsRef.current();
+              setPipelineStage('input_stt');
+            }
           }
         },
         (finalText) => {
+          const clean = finalText.trim();
+          if (clean.length < 3 || /^(um+|uh+|ah+|oh+|hm+|er+)$/i.test(clean)) {
+            setInterimTranscript('');
+            return;
+          }
+          if (
+            foregroundSamplesSeenRef.current &&
+            Date.now() - lastForegroundVoiceAtRef.current > 3500
+          ) {
+            setInterimTranscript('');
+            return;
+          }
           stopTtsRef.current();
           const sttMs = Math.max(80, Math.min(4500, Date.now() - speechTurnStartedAt.current));
           setTimings((prev) => ({ ...prev, sttLastMs: sttMs }));
           speechTurnStartedAt.current = Date.now();
           setInterimTranscript('');
-          void sendMessageRef.current(finalText);
+          void sendMessageRef.current(clean);
         },
         (statusMsg) => {
           setErrorBanner(statusMsg);
@@ -1541,16 +1552,33 @@ export default function App() {
       langMeta.speechLocale,
       processingMode === 'offline',
       (interim) => {
-        setInterimTranscript(interim);
-        if (interim.trim().length >= 2) {
-          stopTtsRef.current();
-          setPipelineStage('input_stt');
+        const trimmed = interim.trim();
+        const hasRecentForeground =
+          !foregroundSamplesSeenRef.current || Date.now() - lastForegroundVoiceAtRef.current < 1500;
+        if (hasRecentForeground) {
+          setInterimTranscript(interim);
+          if (trimmed.length >= 5) {
+            stopTtsRef.current();
+            setPipelineStage('input_stt');
+          }
         }
       },
       (finalText) => {
+        const clean = finalText.trim();
+        if (clean.length < 3 || /^(um+|uh+|ah+|oh+|hm+|er+)$/i.test(clean)) {
+          setInterimTranscript('');
+          return;
+        }
+        if (
+          foregroundSamplesSeenRef.current &&
+          Date.now() - lastForegroundVoiceAtRef.current > 3500
+        ) {
+          setInterimTranscript('');
+          return;
+        }
         stopTtsRef.current();
         setInterimTranscript('');
-        void sendMessageRef.current(finalText);
+        void sendMessageRef.current(clean);
       },
       (statusMsg) => setErrorBanner(statusMsg)
     );

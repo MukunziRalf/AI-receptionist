@@ -276,7 +276,7 @@ function extractApiErrorInfo(error: unknown): { status: number; message: string;
                   .join('\n\n')
               : 'No matching sections retrieved.',
             receptionistContext.fullHotelGuide
-              ? `COMPLETE HOTEL HANDBOOK REFERENCE:\n${receptionistContext.fullHotelGuide.slice(0, 4500)}`
+              ? `COMPLETE HOTEL HANDBOOK REFERENCE:\n${receptionistContext.fullHotelGuide.slice(0, 2400)}`
               : '',
           ]
             .filter(Boolean)
@@ -320,7 +320,7 @@ function extractApiErrorInfo(error: unknown): { status: number; message: string;
         .join('\n');
 
       const recentTurns = history
-        .slice(-10)
+        .slice(-4)
         .map((turn) => `${turn.role === 'user' ? 'Guest' : personality.companionName}: ${turn.text}`)
         .join('\n');
 
@@ -405,11 +405,11 @@ function extractApiErrorInfo(error: unknown): { status: number; message: string;
       let response;
       try {
         response = await ai.models.generateContent({
-          model: 'gemini-4-hydrogen',
+          model: 'gemini-3.5-flash-lite',
           contents: promptContent,
           config: {
             systemInstruction,
-            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            maxOutputTokens: 220,
             responseMimeType: 'application/json',
             responseSchema,
           },
@@ -417,19 +417,20 @@ function extractApiErrorInfo(error: unknown): { status: number; message: string;
       } catch (primaryErr: unknown) {
         const primaryInfo = extractApiErrorInfo(primaryErr);
         if (
-          primaryInfo.status === 429 ||
           primaryInfo.status === 503 ||
           primaryInfo.code === 'HIGH_DEMAND' ||
-          /high demand|unavailable|overloaded|503|429/i.test(primaryInfo.message)
+          /high demand|unavailable|overloaded|503/i.test(primaryInfo.message)
         ) {
           console.warn(
-            `gemini-4-hydrogen unavailable (${primaryInfo.status}); falling back to gemini-3.5-flash-lite.`
+            `gemini-3.5-flash-lite unavailable (${primaryInfo.status}); falling back to gemini-4-hydrogen.`
           );
           response = await ai.models.generateContent({
-            model: 'gemini-3.5-flash-lite',
+            model: 'gemini-4-hydrogen',
             contents: promptContent,
             config: {
               systemInstruction,
+              thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+              maxOutputTokens: 220,
               responseMimeType: 'application/json',
               responseSchema,
             },
@@ -512,8 +513,8 @@ function extractApiErrorInfo(error: unknown): { status: number; message: string;
         response = await requestTts();
       } catch (firstErr: unknown) {
         const firstInfo = extractApiErrorInfo(firstErr);
-        if (firstInfo.status === 429 || firstInfo.status === 503) {
-          await new Promise((r) => setTimeout(r, 450));
+        if (firstInfo.status === 503) {
+          await new Promise((r) => setTimeout(r, 200));
           response = await requestTts();
         } else {
           throw firstErr;

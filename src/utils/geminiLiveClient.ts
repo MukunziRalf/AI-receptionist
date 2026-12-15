@@ -70,6 +70,8 @@ export class GeminiLiveClient {
   private levelRaf = 0;
   private outputBufferText = '';
   private closed = false;
+  private noiseFloor = 0.012;
+  private hangoverFrames = 0;
   private readonly callbacks: GeminiLiveCallbacks;
 
   constructor(callbacks: GeminiLiveCallbacks) {
@@ -78,6 +80,8 @@ export class GeminiLiveClient {
 
   async connect(config: GeminiLiveSessionConfig): Promise<void> {
     this.closed = false;
+    this.noiseFloor = 0.012;
+    this.hangoverFrames = 0;
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     const ws = new WebSocket(`${protocol}//${window.location.host}/api/live`);
     this.ws = ws;
@@ -93,7 +97,7 @@ export class GeminiLiveClient {
       audio: {
         echoCancellation: true,
         noiseSuppression: true,
-        autoGainControl: true,
+        autoGainControl: false,
       },
     });
     if (this.closed) {
@@ -108,9 +112,36 @@ export class GeminiLiveClient {
     source.connect(processor);
     processor.connect(this.inputCtx.destination);
 
+    const silentFrame = new Float32Array(4096);
     processor.onaudioprocess = (ev) => {
       if (this.closed || !this.ws || this.ws.readyState !== WebSocket.OPEN) return;
-      const pcmBase64 = floatToPcm16Base64(ev.inputBuffer.getChannelData(0));
+      const samples = ev.inputBuffer.getChannelData(0);
+      let sumSq = 0;
+      for (let i = 0; i < samples.length; i++) {
+        sumSq += samples[i] * samples[i];
+      }
+      const rms = Math.sqrt(sumSq / samples.length);
+
+      const aiIsSpeaking = Boolean(
+        this.outputCtx && this.outputCtx.currentTime < this.nextStartTime + 0.08
+      );
+      const foregroundThreshold = aiIsSpeaking
+        ? Math.max(0.036, this.noiseFloor * 2.8)
+        : Math.max(0.022, this.noiseFloor * 2.25);
+
+      if (rms < foregroundThreshold * 0.85) {
+        this.noiseFloor = Math.min(0.05, Math.max(0.006, this.noiseFloor * 0.94 + rms * 0.06));
+      }
+
+      if (rms >= foregroundThreshold) {
+        this.hangoverFrames = 3;
+      } else if (this.hangoverFrames > 0) {
+        this.hangoverFrames -= 1;
+      }
+
+      const gatedSamples =
+        rms >= foregroundThreshold || this.hangoverFrames > 0 ? samples : silentFrame;
+      const pcmBase64 = floatToPcm16Base64(gatedSamples);
       this.ws.send(JSON.stringify({ audio: pcmBase64 }));
     };
 
