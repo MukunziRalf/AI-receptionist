@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import {
   SUPPORTED_LANGUAGES,
+  type AvatarMode,
   type EmotionReading,
   type HotelReservation,
   type HotelRoomType,
@@ -28,6 +29,7 @@ import {
   type VoiceOutputEngine,
 } from '../types/companion';
 import type { ArkitBlendshapeFrame } from '../utils/arkitBlendshapes';
+import type { PortraitLandmarks } from '../utils/portraitAnimator';
 import type {
   BusinessProfile,
   HotelTrainingFields,
@@ -93,6 +95,15 @@ interface StaffAdminConsoleProps {
   onDisconnectPython: () => void;
   arkitTelemetry: ArkitBlendshapeFrame;
   a2fLastMode: string | null;
+  avatarMode: AvatarMode;
+  onChangeAvatarMode: (mode: AvatarMode) => void;
+  portraitImageUrl: string | null;
+  portraitLandmarks: PortraitLandmarks;
+  portraitStripBg: boolean;
+  onUploadPortraitFile: (file: File) => void;
+  onChangePortraitLandmarks: (landmarks: PortraitLandmarks) => void;
+  onTogglePortraitStripBg: (strip: boolean) => void;
+  onResetPortrait: () => void;
   customAvatarFiles: File[] | null;
   customAvatarName: string | null;
   customAvatarMorphCount: number;
@@ -149,6 +160,7 @@ interface StaffAdminConsoleProps {
   visemeTimeline: VisemeCode[];
   speechDurationMs: number;
   speechStartedAt: number;
+  liveAudioJawOpen?: number;
   externalArkitFrame: Record<string, number> | null;
   onAvatarModelLoaded: (morphCount: number) => void;
   onAvatarModelError: (msg: string) => void;
@@ -296,6 +308,15 @@ export const StaffAdminConsole: React.FC<StaffAdminConsoleProps> = (props) => {
               arkitFrame={props.arkitTelemetry}
               a2fLastMode={props.a2fLastMode}
               hotelName={props.businessProfile.companyName}
+              avatarMode={props.avatarMode}
+              onChangeAvatarMode={props.onChangeAvatarMode}
+              portraitImageUrl={props.portraitImageUrl}
+              portraitLandmarks={props.portraitLandmarks}
+              portraitStripBg={props.portraitStripBg}
+              onUploadPortraitFile={props.onUploadPortraitFile}
+              onChangePortraitLandmarks={props.onChangePortraitLandmarks}
+              onTogglePortraitStripBg={props.onTogglePortraitStripBg}
+              onResetPortrait={props.onResetPortrait}
               customAvatarName={props.customAvatarName}
               customAvatarMorphCount={props.customAvatarMorphCount}
               customAvatarError={props.customAvatarError}
@@ -504,7 +525,12 @@ export const StaffAdminConsole: React.FC<StaffAdminConsoleProps> = (props) => {
             visemeTimeline={props.visemeTimeline}
             speechDurationMs={props.speechDurationMs}
             speechStartedAt={props.speechStartedAt}
+            liveAudioJawOpen={props.liveAudioJawOpen ?? 0}
             externalArkitFrame={props.externalArkitFrame}
+            avatarMode={props.avatarMode}
+            portraitImageUrl={props.portraitImageUrl}
+            portraitLandmarks={props.portraitLandmarks}
+            portraitStripBg={props.portraitStripBg}
             customAvatarFiles={props.customAvatarFiles}
             onAvatarModelLoaded={props.onAvatarModelLoaded}
             onAvatarModelError={props.onAvatarModelError}

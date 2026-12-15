@@ -1,8 +1,16 @@
 import 'dotenv/config';
+import http from 'http';
 import express, { Request, Response } from 'express';
 import path from 'path';
 import fs from 'fs';
-import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
+import {
+  GoogleGenAI,
+  Modality,
+  ThinkingLevel,
+  Type,
+  type LiveServerMessage,
+} from '@google/genai';
+import { WebSocketServer, type WebSocket } from 'ws';
 
 const PORT = Number(process.env.PORT) || 3000;
 const isProduction = process.env.NODE_ENV === 'production';
@@ -38,6 +46,27 @@ function getTtsClient(): GoogleGenAI {
       },
     },
   });
+}
+
+// Module-scope v1beta client for Gemini Live API (BidiGenerateContent)
+let cachedLiveAi: GoogleGenAI | null = null;
+function getLiveAiClient(): GoogleGenAI {
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey) {
+    throw new Error('GEMINI_API_KEY is not configured in the server environment.');
+  }
+  if (!cachedLiveAi) {
+    cachedLiveAi = new GoogleGenAI({
+      apiKey,
+      apiVersion: 'v1beta',
+      httpOptions: {
+        headers: {
+          'User-Agent': 'aistudio-build',
+        },
+      },
+    });
+  }
+  return cachedLiveAi;
 }
 
 interface ChatRequestBody {
@@ -468,7 +497,165 @@ function extractApiErrorInfo(error: unknown): { status: number; message: string;
     }
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  const httpServer = http.createServer(app);
+  const liveWss = new WebSocketServer({ noServer: true });
+
+  httpServer.on('upgrade', (request, socket, head) => {
+    const pathname = (request.url || '').split('?')[0];
+    if (pathname === '/api/live') {
+      liveWss.handleUpgrade(request, socket, head, (ws) => {
+        liveWss.emit('connection', ws, request);
+      });
+    }
+  });
+
+  liveWss.on('connection', (clientWs: WebSocket) => {
+    let liveSession: Awaited<ReturnType<GoogleGenAI['live']['connect']>> | null = null;
+    let isConnecting = false;
+    let closed = false;
+
+    const sendSafe = (payload: Record<string, unknown>) => {
+      if (clientWs.readyState === clientWs.OPEN) {
+        clientWs.send(JSON.stringify(payload));
+      }
+    };
+
+    const initSession = async (setup: {
+      companyName?: string;
+      receptionistName?: string;
+      receptionistTitle?: string;
+      targetLanguage?: string;
+      hotelGuide?: string;
+      rooms?: Array<{
+        name: string;
+        ratePerNight: number;
+        maxGuests: number;
+        beds: string;
+        amenities: string;
+      }>;
+      voiceName?: string;
+    }) => {
+      if (isConnecting || liveSession || closed) return;
+      isConnecting = true;
+      try {
+        const liveAi = getLiveAiClient();
+        const name = setup.receptionistName || 'Elena';
+        const company = setup.companyName || 'Aurora Grand Hotel';
+        const title = setup.receptionistTitle || 'Hotel Receptionist & Concierge';
+        const langHint =
+          setup.targetLanguage && setup.targetLanguage !== 'auto'
+            ? `Respond naturally in language code "${setup.targetLanguage}".`
+            : 'Match the guest language automatically.';
+        const roomsSummary = (setup.rooms || [])
+          .map(
+            (r) =>
+              `- ${r.name}: $${r.ratePerNight}/night (max ${r.maxGuests} guests, ${r.beds}). ${r.amenities}`
+          )
+          .join('\n');
+
+        const systemInstruction = [
+          `You are ${name}, the warm, poised ${title} for ${company}.`,
+          langHint,
+          'Speak naturally in short, friendly concierge sentences (1-3 sentences per turn).',
+          'Use ONLY the hotel room inventory and guide provided below when answering factual questions. If unsure, offer to connect the guest with a human team member.',
+          roomsSummary ? `ROOM INVENTORY:\n${roomsSummary}` : '',
+          setup.hotelGuide ? `HOTEL GUIDE:\n${setup.hotelGuide.slice(0, 3500)}` : '',
+        ]
+          .filter(Boolean)
+          .join('\n\n');
+
+        const chosenVoice = ['Puck', 'Charon', 'Kore', 'Fenrir', 'Zephyr'].includes(
+          setup.voiceName || ''
+        )
+          ? setup.voiceName!
+          : 'Kore';
+
+        liveSession = await liveAi.live.connect({
+          model: 'gemini-4-live',
+          config: {
+            responseModalities: [Modality.AUDIO],
+            speechConfig: {
+              voiceConfig: { prebuiltVoiceConfig: { voiceName: chosenVoice } },
+            },
+            inputAudioTranscription: {},
+            outputAudioTranscription: {},
+            systemInstruction,
+          },
+          callbacks: {
+            onopen: () => {
+              sendSafe({ type: 'ready' });
+            },
+            onmessage: (message: LiveServerMessage) => {
+              const content = message.serverContent;
+              if (content?.inputTranscription?.text) {
+                sendSafe({ type: 'inputTranscript', text: content.inputTranscription.text });
+              }
+              if (content?.outputTranscription?.text) {
+                sendSafe({ type: 'outputTranscript', text: content.outputTranscription.text });
+              }
+              for (const part of content?.modelTurn?.parts ?? []) {
+                if (part.inlineData?.data) {
+                  sendSafe({ type: 'audio', audio: part.inlineData.data });
+                }
+              }
+              if (content?.interrupted) {
+                sendSafe({ type: 'interrupted' });
+              }
+              if (content?.turnComplete) {
+                sendSafe({ type: 'turnComplete' });
+              }
+            },
+            onerror: (err: unknown) => {
+              const info = extractApiErrorInfo(err);
+              sendSafe({ type: 'error', error: info.message, code: info.code });
+            },
+            onclose: () => {
+              sendSafe({ type: 'closed' });
+            },
+          },
+        });
+      } catch (err: unknown) {
+        const info = extractApiErrorInfo(err);
+        sendSafe({ type: 'error', error: info.message, code: info.code });
+      } finally {
+        isConnecting = false;
+      }
+    };
+
+    clientWs.on('message', (raw) => {
+      try {
+        const msg = JSON.parse(raw.toString()) as {
+          type?: string;
+          setup?: Record<string, unknown>;
+          audio?: string;
+          text?: string;
+        };
+        if (msg.type === 'setup') {
+          void initSession((msg.setup || {}) as Parameters<typeof initSession>[0]);
+        } else if (msg.audio && liveSession) {
+          liveSession.sendRealtimeInput({
+            audio: { data: msg.audio, mimeType: 'audio/pcm;rate=16000' },
+          });
+        } else if (msg.text && liveSession) {
+          liveSession.sendRealtimeInput({ text: msg.text });
+        }
+      } catch {
+        // Ignore malformed client frames
+      }
+    });
+
+    clientWs.on('close', () => {
+      closed = true;
+      try {
+        liveSession?.close();
+      } catch {
+        // Ignore close errors
+      }
+      liveSession = null;
+    });
+  });
+
+  httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`Lumen Hotel Receptionist server running on http://0.0.0.0:${PORT}`);
   });
 }

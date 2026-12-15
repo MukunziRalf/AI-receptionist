@@ -29,7 +29,8 @@ export type UserEmotion =
   | 'neutral';
 
 export type ProcessingMode = 'hybrid' | 'offline';
-export type VoiceOutputEngine = 'local' | 'cloud';
+export type VoiceOutputEngine = 'local' | 'cloud' | 'gemini_live';
+export type AvatarMode = 'studio_portrait' | 'custom_portrait' | 'procedural_3d' | 'custom_glb';
 
 export interface LanguageOption {
   code: string;

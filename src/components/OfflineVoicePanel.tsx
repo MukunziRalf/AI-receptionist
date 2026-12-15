@@ -117,11 +117,11 @@ export const OfflineVoicePanel: React.FC<OfflineVoicePanelProps> = ({
           <Volume2 className="w-4 h-4 text-cyan-400" />
           <span>Voice Output Engine</span>
         </div>
-        <div className="grid grid-cols-2 gap-1.5 p-1 bg-[#07090E] border border-[#1E2636] rounded-md">
+        <div className="grid grid-cols-3 gap-1.5 p-1 bg-[#07090E] border border-[#1E2636] rounded-md">
           <button
             type="button"
             onClick={() => onChangeVoiceEngine('local')}
-            className={`px-3 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap ${
+            className={`px-2.5 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap ${
               voiceEngine === 'local'
                 ? 'bg-slate-800 text-slate-100'
                 : 'text-slate-400 hover:text-slate-200'
@@ -133,7 +133,7 @@ export const OfflineVoicePanel: React.FC<OfflineVoicePanelProps> = ({
             type="button"
             disabled={processingMode === 'offline'}
             onClick={() => onChangeVoiceEngine('cloud')}
-            className={`px-3 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap ${
+            className={`px-2.5 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap ${
               voiceEngine === 'cloud' && processingMode === 'hybrid'
                 ? 'bg-slate-800 text-slate-100'
                 : 'text-slate-400 hover:text-slate-200 disabled:opacity-40 disabled:cursor-not-allowed'
@@ -141,17 +141,31 @@ export const OfflineVoicePanel: React.FC<OfflineVoicePanelProps> = ({
           >
             Studio Neural TTS
           </button>
+          <button
+            type="button"
+            disabled={processingMode === 'offline'}
+            onClick={() => onChangeVoiceEngine('gemini_live')}
+            className={`px-2.5 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap ${
+              voiceEngine === 'gemini_live' && processingMode === 'hybrid'
+                ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40'
+                : 'text-slate-400 hover:text-slate-200 disabled:opacity-40 disabled:cursor-not-allowed'
+            }`}
+          >
+            Gemini Live Voice
+          </button>
         </div>
         <div className="mt-2 text-[11px] font-mono text-slate-400">
           Recognition Pipeline:{' '}
           <span className="text-slate-200">
-            {speechRecognitionMode === 'on_device'
-              ? 'On-Device Speech Pack + Local DSP'
-              : speechRecognitionMode === 'acoustic_only'
-                ? '100% Local Acoustic Matcher + Text'
-                : speechRecognitionMode === 'browser_speech'
-                  ? 'Web Speech + Local Acoustic DSP'
-                  : 'Standby (Click Enable Voice)'}
+            {voiceEngine === 'gemini_live' && processingMode === 'hybrid'
+              ? 'Gemini 4 Live WebSocket (16kHz in / 24kHz PCM out)'
+              : speechRecognitionMode === 'on_device'
+                ? 'On-Device Speech Pack + Local DSP'
+                : speechRecognitionMode === 'acoustic_only'
+                  ? '100% Local Acoustic Matcher + Text'
+                  : speechRecognitionMode === 'browser_speech'
+                    ? 'Web Speech + Local Acoustic DSP'
+                    : 'Standby (Click Enable Voice)'}
           </span>
         </div>
       </div>

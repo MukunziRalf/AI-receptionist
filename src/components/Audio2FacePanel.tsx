@@ -5,14 +5,18 @@ import {
   Copy,
   Download,
   FileUp,
+  Image as ImageIcon,
   Plug,
   Radio,
   RefreshCw,
   RotateCcw,
   Sparkles,
   Unplug,
+  User,
 } from 'lucide-react';
+import type { AvatarMode } from '../types/companion';
 import { CORE_ARKIT_CHANNELS, type ArkitBlendshapeFrame } from '../utils/arkitBlendshapes';
+import type { PortraitLandmarks } from '../utils/portraitAnimator';
 
 export interface PythonBackendHealth {
   connected: boolean;
@@ -44,6 +48,15 @@ interface Audio2FacePanelProps {
   arkitFrame: ArkitBlendshapeFrame;
   a2fLastMode: string | null;
   hotelName: string;
+  avatarMode: AvatarMode;
+  onChangeAvatarMode: (mode: AvatarMode) => void;
+  portraitImageUrl: string | null;
+  portraitLandmarks: PortraitLandmarks;
+  portraitStripBg: boolean;
+  onUploadPortraitFile: (file: File) => void;
+  onChangePortraitLandmarks: (landmarks: PortraitLandmarks) => void;
+  onTogglePortraitStripBg: (strip: boolean) => void;
+  onResetPortrait: () => void;
   customAvatarName: string | null;
   customAvatarMorphCount: number;
   customAvatarError: string | null;
@@ -63,6 +76,15 @@ export const Audio2FacePanel: React.FC<Audio2FacePanelProps> = ({
   arkitFrame,
   a2fLastMode,
   hotelName,
+  avatarMode,
+  onChangeAvatarMode,
+  portraitImageUrl,
+  portraitLandmarks,
+  portraitStripBg,
+  onUploadPortraitFile,
+  onChangePortraitLandmarks,
+  onTogglePortraitStripBg,
+  onResetPortrait,
   customAvatarName,
   customAvatarMorphCount,
   customAvatarError,
@@ -70,6 +92,7 @@ export const Audio2FacePanel: React.FC<Audio2FacePanelProps> = ({
   onClearChatAvatarGlb,
 }) => {
   const glbInputRef = useRef<HTMLInputElement>(null);
+  const portraitInputRef = useRef<HTMLInputElement>(null);
   const [bundleFiles, setBundleFiles] = useState<PythonBundleFile[]>([]);
   const [selectedFilePath, setSelectedFilePath] = useState<string>('python_backend/main.py');
   const [copiedPath, setCopiedPath] = useState<string | null>(null);
@@ -127,6 +150,148 @@ export const Audio2FacePanel: React.FC<Audio2FacePanelProps> = ({
 
   return (
     <div className="flex flex-col gap-5 p-5 overflow-y-auto h-full">
+      {/* Receptionist Face & Portrait Studio */}
+      <div className="pb-4 border-b border-[#1E2636]">
+        <div className="flex items-center justify-between gap-2 mb-2">
+          <div className="flex items-center gap-2 text-xs font-medium text-slate-200">
+            <User className="w-4 h-4 text-cyan-400" />
+            <span>Receptionist Visual Mode & Animated Portrait</span>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 p-1 bg-[#07090E] border border-[#1E2636] rounded-md mb-3">
+          {(
+            [
+              { id: 'studio_portrait', label: 'Concierge Portrait' },
+              { id: 'custom_portrait', label: 'Upload Photo' },
+              { id: 'procedural_3d', label: '3D Character' },
+              { id: 'custom_glb', label: 'Custom .GLB' },
+            ] as const
+          ).map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => onChangeAvatarMode(tab.id)}
+              className={`px-2.5 py-1.5 text-[11px] font-medium rounded transition-colors whitespace-nowrap ${
+                avatarMode === tab.id
+                  ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+
+        <p className="text-xs text-slate-400 leading-relaxed mb-3">
+          For the most lifelike results, upload a front-facing bust portrait with soft studio lighting and a relaxed closed-mouth expression (720p+ PNG or Imagen/Nano Banana portrait). Eye blinks, 3D head parallax, and lip-sync deform automatically in real time.
+        </p>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => portraitInputRef.current?.click()}
+            className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-300 border border-cyan-500/40 rounded transition-colors"
+          >
+            <ImageIcon className="w-3.5 h-3.5" />
+            <span>{portraitImageUrl ? 'Replace Portrait PNG/JPG' : 'Upload Portrait PNG/JPG'}</span>
+          </button>
+          <input
+            ref={portraitInputRef}
+            type="file"
+            accept="image/png,image/jpeg,image/webp"
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              if (file) onUploadPortraitFile(file);
+              e.target.value = '';
+            }}
+            className="hidden"
+          />
+          {portraitImageUrl && (
+            <button
+              type="button"
+              onClick={onResetPortrait}
+              className="flex items-center gap-1 text-xs text-slate-400 hover:text-rose-300"
+            >
+              <RotateCcw className="w-3 h-3" />
+              <span>Reset Custom Photo</span>
+            </button>
+          )}
+        </div>
+
+        {avatarMode === 'custom_portrait' && portraitImageUrl && (
+          <div className="mt-3 p-3 bg-[#07090E] border border-[#1E2636] rounded flex flex-col gap-2.5">
+            <div className="flex items-center justify-between text-xs">
+              <span className="text-slate-300 font-medium">Custom Portrait Landmark Alignment</span>
+              <label className="flex items-center gap-1.5 text-[11px] text-slate-300 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={portraitStripBg}
+                  onChange={(e) => onTogglePortraitStripBg(e.target.checked)}
+                  className="accent-cyan-500"
+                />
+                <span>Strip Light/Grid Backdrop</span>
+              </label>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-[11px]">
+              <label className="flex flex-col gap-1 text-slate-400">
+                <span>Eyes Height ({Math.round(portraitLandmarks.leftEye.y * 100)}%)</span>
+                <input
+                  type="range"
+                  min={0.22}
+                  max={0.48}
+                  step={0.005}
+                  value={portraitLandmarks.leftEye.y}
+                  onChange={(e) => {
+                    const ny = Number(e.target.value);
+                    onChangePortraitLandmarks({
+                      ...portraitLandmarks,
+                      leftEye: { ...portraitLandmarks.leftEye, y: ny },
+                      rightEye: { ...portraitLandmarks.rightEye, y: ny },
+                    });
+                  }}
+                  className="accent-cyan-500"
+                />
+              </label>
+              <label className="flex flex-col gap-1 text-slate-400">
+                <span>Mouth Height ({Math.round(portraitLandmarks.mouth.y * 100)}%)</span>
+                <input
+                  type="range"
+                  min={0.36}
+                  max={0.62}
+                  step={0.005}
+                  value={portraitLandmarks.mouth.y}
+                  onChange={(e) =>
+                    onChangePortraitLandmarks({
+                      ...portraitLandmarks,
+                      mouth: { ...portraitLandmarks.mouth, y: Number(e.target.value) },
+                    })
+                  }
+                  className="accent-cyan-500"
+                />
+              </label>
+              <label className="flex flex-col gap-1 text-slate-400">
+                <span>Mouth Width ({Math.round(portraitLandmarks.mouthWidth * 100)}%)</span>
+                <input
+                  type="range"
+                  min={0.08}
+                  max={0.22}
+                  step={0.005}
+                  value={portraitLandmarks.mouthWidth}
+                  onChange={(e) =>
+                    onChangePortraitLandmarks({
+                      ...portraitLandmarks,
+                      mouthWidth: Number(e.target.value),
+                    })
+                  }
+                  className="accent-cyan-500"
+                />
+              </label>
+            </div>
+          </div>
+        )}
+      </div>
+
       {/* Hyper3D ChatAvatar (.glb) 3D Face Importer */}
       <div className="pb-4 border-b border-[#1E2636]">
         <div className="flex items-center justify-between gap-2 mb-2">

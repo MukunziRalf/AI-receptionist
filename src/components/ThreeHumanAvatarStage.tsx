@@ -1,7 +1,7 @@
 import React, { useEffect, useRef } from 'react';
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
-import type { PipelineStage } from '../types/companion';
+import type { AvatarMode, PipelineStage } from '../types/companion';
 import {
   sampleVisemeAtProgress,
   type ReceptionistEmotionTag,
@@ -12,6 +12,14 @@ import {
   loadCustomAvatarFiles,
   type MorphTargetMeshEntry,
 } from '../utils/avatarModelLoader';
+import { buildProceduralReceptionist } from '../utils/proceduralReceptionistBuilder';
+import {
+  buildPortraitRig,
+  DEFAULT_STUDIO_PORTRAIT_URL,
+  STUDIO_PORTRAIT_LANDMARKS,
+  type PortraitLandmarks,
+  type PortraitRig,
+} from '../utils/portraitAnimator';
 
 interface ThreeHumanAvatarStageProps {
   receptionistName: string;
@@ -25,7 +33,12 @@ interface ThreeHumanAvatarStageProps {
   visemeTimeline: VisemeCode[];
   speechDurationMs: number;
   speechStartedAt: number;
+  liveAudioJawOpen?: number;
   externalArkitFrame?: Record<string, number> | null;
+  avatarMode?: AvatarMode;
+  portraitImageUrl?: string | null;
+  portraitLandmarks?: PortraitLandmarks;
+  portraitStripBg?: boolean;
   customAvatarFiles?: File[] | null;
   onAvatarModelLoaded?: (morphTargetCount: number) => void;
   onAvatarModelError?: (errorMsg: string) => void;
@@ -35,46 +48,6 @@ interface ThreeHumanAvatarStageProps {
   customerFacing?: boolean;
 }
 
-function createIrisTexture(): THREE.CanvasTexture {
-  const canvas = document.createElement('canvas');
-  canvas.width = 256;
-  canvas.height = 256;
-  const ctx = canvas.getContext('2d');
-  if (ctx) {
-    // Sclera base
-    ctx.fillStyle = '#F4F6F9';
-    ctx.fillRect(0, 0, 256, 256);
-
-    // Iris radial fibers centered at (128, 128)
-    const cx = 128;
-    const cy = 128;
-    const grad = ctx.createRadialGradient(cx, cy, 14, cx, cy, 60);
-    grad.addColorStop(0, '#0F172A');
-    grad.addColorStop(0.28, '#1E3A5F');
-    grad.addColorStop(0.7, '#2B5B84');
-    grad.addColorStop(1, '#102136');
-
-    ctx.fillStyle = grad;
-    ctx.beginPath();
-    ctx.arc(cx, cy, 58, 0, Math.PI * 2);
-    ctx.fill();
-
-    // Pupil
-    ctx.fillStyle = '#05070B';
-    ctx.beginPath();
-    ctx.arc(cx, cy, 24, 0, Math.PI * 2);
-    ctx.fill();
-
-    // Crisp catchlight
-    ctx.fillStyle = '#FFFFFF';
-    ctx.beginPath();
-    ctx.arc(cx + 15, cy - 16, 8, 0, Math.PI * 2);
-    ctx.fill();
-  }
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  return tex;
-}
 
 export const ThreeHumanAvatarStage: React.FC<ThreeHumanAvatarStageProps> = ({
   receptionistName,
@@ -88,7 +61,12 @@ export const ThreeHumanAvatarStage: React.FC<ThreeHumanAvatarStageProps> = ({
   visemeTimeline,
   speechDurationMs,
   speechStartedAt,
+  liveAudioJawOpen = 0,
   externalArkitFrame = null,
+  avatarMode = 'studio_portrait',
+  portraitImageUrl = null,
+  portraitLandmarks = STUDIO_PORTRAIT_LANDMARKS,
+  portraitStripBg = true,
   customAvatarFiles = null,
   onAvatarModelLoaded,
   onAvatarModelError,
@@ -100,6 +78,8 @@ export const ThreeHumanAvatarStage: React.FC<ThreeHumanAvatarStageProps> = ({
   const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
   const customRootRef = useRef<THREE.Group | null>(null);
   const builtInRootRef = useRef<THREE.Group | null>(null);
+  const portraitContainerRef = useRef<THREE.Group | null>(null);
+  const portraitRigRef = useRef<PortraitRig | null>(null);
   const morphMeshesRef = useRef<MorphTargetMeshEntry[]>([]);
   const loadedFilesRef = useRef<File[] | null>(null);
 
@@ -112,7 +92,9 @@ export const ThreeHumanAvatarStage: React.FC<ThreeHumanAvatarStageProps> = ({
     visemeTimeline,
     speechDurationMs,
     speechStartedAt,
+    liveAudioJawOpen,
     externalArkitFrame,
+    avatarMode,
     gazeX: 0,
     gazeY: 0,
   });
@@ -126,7 +108,9 @@ export const ThreeHumanAvatarStage: React.FC<ThreeHumanAvatarStageProps> = ({
     visemeTimeline,
     speechDurationMs,
     speechStartedAt,
+    liveAudioJawOpen,
     externalArkitFrame,
+    avatarMode,
   };
 
   useEffect(() => {
@@ -176,16 +160,16 @@ export const ThreeHumanAvatarStage: React.FC<ThreeHumanAvatarStageProps> = ({
     roomEnv.dispose();
     pmremGenerator.dispose();
 
-    const camera = new THREE.PerspectiveCamera(32, width / height, 0.1, 30);
-    camera.position.set(0, 0.28, 3.05);
-    camera.lookAt(0, 0.18, 0);
+    const camera = new THREE.PerspectiveCamera(34, width / height, 0.1, 30);
+    camera.position.set(0, -0.05, 3.45);
+    camera.lookAt(0, -0.15, 0);
 
-    // 3-Point Studio Lighting Rig
-    const hemiLight = new THREE.HemisphereLight('#C7D9F2', '#1B2230', 0.85);
+    // 3-Point Warm Portrait Studio Lighting Rig
+    const hemiLight = new THREE.HemisphereLight('#DCE8FA', '#1E2534', 0.92);
     scene.add(hemiLight);
 
-    const keyLight = new THREE.DirectionalLight('#FFF5E8', 1.85);
-    keyLight.position.set(2.2, 3.0, 2.8);
+    const keyLight = new THREE.DirectionalLight('#FFF3E6', 1.65);
+    keyLight.position.set(2.1, 2.8, 2.9);
     if (!isSoftwareGl) {
       keyLight.castShadow = true;
       keyLight.shadow.mapSize.set(1024, 1024);
@@ -194,77 +178,39 @@ export const ThreeHumanAvatarStage: React.FC<ThreeHumanAvatarStageProps> = ({
     }
     scene.add(keyLight);
 
-    const fillLight = new THREE.DirectionalLight('#93C5FD', 0.65);
-    fillLight.position.set(-2.5, 1.4, 2.0);
+    const fillLight = new THREE.DirectionalLight('#C2D7F8', 0.72);
+    fillLight.position.set(-2.4, 1.3, 2.1);
     scene.add(fillLight);
 
-    const rimLight = new THREE.DirectionalLight('#38BDF8', 0.9);
-    rimLight.position.set(0, 2.2, -2.5);
+    const rimLight = new THREE.DirectionalLight('#FFE5CC', 0.95);
+    rimLight.position.set(-0.4, 2.4, -2.4);
     scene.add(rimLight);
 
-    // Materials (varied roughness & metalness across adjacent components)
-    const skinMat = new THREE.MeshPhysicalMaterial({
-      color: '#E5B49A',
-      roughness: 0.44,
-      metalness: 0.02,
-      clearcoat: 0.06,
-      clearcoatRoughness: 0.65,
-      sheen: 0.25,
-      sheenColor: new THREE.Color('#FDE2D4'),
-    });
-
-    const cheekMat = new THREE.MeshStandardMaterial({
-      color: '#E09283',
-      roughness: 0.55,
-      metalness: 0.0,
-      transparent: true,
-      opacity: 0.28,
-    });
-
-    const hairMat = new THREE.MeshStandardMaterial({
-      color: '#1F2430',
-      roughness: 0.62,
-      metalness: 0.08,
-    });
-
-    const blazerMat = new THREE.MeshStandardMaterial({
-      color: '#172033',
-      roughness: 0.78,
-      metalness: 0.06,
-    });
-
-    const shirtMat = new THREE.MeshStandardMaterial({
-      color: '#E2E8F0',
-      roughness: 0.7,
-      metalness: 0.02,
-    });
-
-    const badgeMat = new THREE.MeshStandardMaterial({
-      color: '#38BDF8',
-      roughness: 0.22,
-      metalness: 0.85,
-      emissive: new THREE.Color('#0284C7'),
-      emissiveIntensity: 0.35,
-    });
-
-    const lipMat = new THREE.MeshStandardMaterial({
-      color: '#B86B6B',
-      roughness: 0.35,
-      metalness: 0.05,
-    });
-
-    const mouthCavityMat = new THREE.MeshBasicMaterial({ color: '#240F14' });
-    const teethMat = new THREE.MeshStandardMaterial({ color: '#F8FAFC', roughness: 0.25 });
-
-    const irisTex = createIrisTexture();
-    const eyeMat = new THREE.MeshStandardMaterial({
-      map: irisTex,
-      roughness: 0.12,
-      metalness: 0.05,
-    });
-
-    // Composite Multi-Part Humanoid Bust Hierarchy
-    const avatarRoot = new THREE.Group();
+    // Sculpted Lifelike Procedural Receptionist (Smooth Hair & Tailored Collared Shirt)
+    const rig = buildProceduralReceptionist(renderer);
+    const {
+      avatarRoot,
+      torsoGroup,
+      headGroup,
+      leftEye,
+      rightEye,
+      leftUpperLid,
+      rightUpperLid,
+      leftBrow,
+      rightBrow,
+      leftCheek,
+      rightCheek,
+      cheekMat,
+      mouthGroup,
+      upperLip,
+      lowerLip,
+      mouthCavity,
+      upperTeeth,
+      browBaseY,
+      browBaseRotZ,
+      cheekBaseY,
+      lidOpenRotX,
+    } = rig;
     scene.add(avatarRoot);
     builtInRootRef.current = avatarRoot;
 
@@ -274,173 +220,12 @@ export const ThreeHumanAvatarStage: React.FC<ThreeHumanAvatarStageProps> = ({
     scene.add(customContainer);
     customRootRef.current = customContainer;
 
-    // 1. Torso / Tailored Receptionist Shoulders
-    const torsoGroup = new THREE.Group();
-    avatarRoot.add(torsoGroup);
+    // Container for 2.5D Animated Portrait Mesh
+    const portraitContainer = new THREE.Group();
+    portraitContainer.visible = false;
+    scene.add(portraitContainer);
+    portraitContainerRef.current = portraitContainer;
 
-    const shouldersGeo = new THREE.CapsuleGeometry(0.46, 0.52, 12, 24);
-    const shoulders = new THREE.Mesh(shouldersGeo, blazerMat);
-    shoulders.rotation.z = Math.PI / 2;
-    shoulders.position.set(0, -0.78, -0.04);
-    shoulders.scale.set(0.75, 1.0, 0.58);
-    torsoGroup.add(shoulders);
-
-    const chestGeo = new THREE.CylinderGeometry(0.42, 0.52, 0.65, 28);
-    const chest = new THREE.Mesh(chestGeo, blazerMat);
-    chest.position.set(0, -1.02, -0.02);
-    chest.scale.set(1.15, 1.0, 0.65);
-    torsoGroup.add(chest);
-
-    const shirtVGeo = new THREE.ConeGeometry(0.18, 0.42, 16);
-    const shirtV = new THREE.Mesh(shirtVGeo, shirtMat);
-    shirtV.rotation.z = Math.PI;
-    shirtV.position.set(0, -0.72, 0.2);
-    shirtV.scale.set(1.0, 1.0, 0.35);
-    torsoGroup.add(shirtV);
-
-    // Receptionist Nameplate Pin
-    const pinGeo = new THREE.BoxGeometry(0.16, 0.05, 0.02);
-    const pin = new THREE.Mesh(pinGeo, badgeMat);
-    pin.position.set(-0.26, -0.76, 0.23);
-    pin.rotation.z = 0.05;
-    torsoGroup.add(pin);
-
-    // Neck
-    const neckGeo = new THREE.CylinderGeometry(0.145, 0.17, 0.42, 24);
-    const neck = new THREE.Mesh(neckGeo, skinMat);
-    neck.position.set(0, -0.44, -0.02);
-    torsoGroup.add(neck);
-
-    // 2. Articulated Head Group
-    const headGroup = new THREE.Group();
-    headGroup.position.set(0, 0.14, 0);
-    avatarRoot.add(headGroup);
-
-    // Cranium + Sculpted Jawline
-    const craniumGeo = new THREE.SphereGeometry(0.42, 32, 28);
-    const cranium = new THREE.Mesh(craniumGeo, skinMat);
-    cranium.scale.set(0.92, 1.12, 0.96);
-    cranium.position.set(0, 0.06, 0);
-    headGroup.add(cranium);
-
-    const jawBaseGeo = new THREE.SphereGeometry(0.32, 28, 22);
-    const jawBase = new THREE.Mesh(jawBaseGeo, skinMat);
-    jawBase.scale.set(0.86, 0.9, 0.88);
-    jawBase.position.set(0, -0.14, 0.04);
-    headGroup.add(jawBase);
-
-    // Hair Crown & Side Locks
-    const hairTopGeo = new THREE.SphereGeometry(0.445, 30, 24, 0, Math.PI * 2, 0, Math.PI * 0.58);
-    const hairTop = new THREE.Mesh(hairTopGeo, hairMat);
-    hairTop.scale.set(0.95, 1.12, 1.02);
-    hairTop.position.set(0, 0.1, -0.03);
-    hairTop.rotation.x = -0.18;
-    headGroup.add(hairTop);
-
-    const hairBackGeo = new THREE.SphereGeometry(0.43, 24, 20);
-    const hairBack = new THREE.Mesh(hairBackGeo, hairMat);
-    hairBack.scale.set(0.92, 1.02, 0.78);
-    hairBack.position.set(0, 0.06, -0.14);
-    headGroup.add(hairBack);
-
-    // Ears
-    const earGeo = new THREE.SphereGeometry(0.08, 16, 14);
-    const leftEar = new THREE.Mesh(earGeo, skinMat);
-    leftEar.scale.set(0.45, 1.15, 0.65);
-    leftEar.position.set(-0.39, 0.02, -0.02);
-    headGroup.add(leftEar);
-
-    const rightEar = new THREE.Mesh(earGeo, skinMat);
-    rightEar.scale.set(0.45, 1.15, 0.65);
-    rightEar.position.set(0.39, 0.02, -0.02);
-    headGroup.add(rightEar);
-
-    // Sculpted Nose Bridge + Tip
-    const noseBridgeGeo = new THREE.CapsuleGeometry(0.032, 0.13, 8, 12);
-    const noseBridge = new THREE.Mesh(noseBridgeGeo, skinMat);
-    noseBridge.position.set(0, 0.02, 0.39);
-    noseBridge.rotation.x = -0.22;
-    headGroup.add(noseBridge);
-
-    const noseTipGeo = new THREE.SphereGeometry(0.042, 16, 14);
-    const noseTip = new THREE.Mesh(noseTipGeo, skinMat);
-    noseTip.position.set(0, -0.04, 0.41);
-    headGroup.add(noseTip);
-
-    // Cheek Lift Pads
-    const cheekGeo = new THREE.SphereGeometry(0.085, 16, 14);
-    const leftCheek = new THREE.Mesh(cheekGeo, cheekMat);
-    leftCheek.scale.set(1.2, 0.7, 0.45);
-    leftCheek.position.set(-0.19, -0.08, 0.33);
-    headGroup.add(leftCheek);
-
-    const rightCheek = new THREE.Mesh(cheekGeo, cheekMat);
-    rightCheek.scale.set(1.2, 0.7, 0.45);
-    rightCheek.position.set(0.19, -0.08, 0.33);
-    headGroup.add(rightCheek);
-
-    // Eyes (with Iris Texture) & Articulated Eyelids
-    const eyeGeo = new THREE.SphereGeometry(0.058, 22, 20);
-    const leftEye = new THREE.Mesh(eyeGeo, eyeMat);
-    leftEye.position.set(-0.14, 0.1, 0.35);
-    leftEye.rotation.y = -Math.PI / 2;
-    headGroup.add(leftEye);
-
-    const rightEye = new THREE.Mesh(eyeGeo, eyeMat);
-    rightEye.position.set(0.14, 0.1, 0.35);
-    rightEye.rotation.y = -Math.PI / 2;
-    headGroup.add(rightEye);
-
-    const lidGeo = new THREE.SphereGeometry(0.064, 18, 12, 0, Math.PI * 2, 0, Math.PI * 0.52);
-    const leftUpperLid = new THREE.Mesh(lidGeo, skinMat);
-    leftUpperLid.position.copy(leftEye.position);
-    leftUpperLid.rotation.x = -0.45;
-    headGroup.add(leftUpperLid);
-
-    const rightUpperLid = new THREE.Mesh(lidGeo, skinMat);
-    rightUpperLid.position.copy(rightEye.position);
-    rightUpperLid.rotation.x = -0.45;
-    headGroup.add(rightUpperLid);
-
-    // Articulated Eyebrows
-    const browGeo = new THREE.CapsuleGeometry(0.014, 0.095, 6, 10);
-    const leftBrow = new THREE.Mesh(browGeo, hairMat);
-    leftBrow.rotation.z = Math.PI / 2 + 0.08;
-    leftBrow.position.set(-0.145, 0.195, 0.375);
-    headGroup.add(leftBrow);
-
-    const rightBrow = new THREE.Mesh(browGeo, hairMat);
-    rightBrow.rotation.z = Math.PI / 2 - 0.08;
-    rightBrow.position.set(0.145, 0.195, 0.375);
-    headGroup.add(rightBrow);
-
-    // Articulated Mouth & Viseme Lip-Sync Rig
-    const mouthGroup = new THREE.Group();
-    mouthGroup.position.set(0, -0.175, 0.365);
-    headGroup.add(mouthGroup);
-
-    const cavityGeo = new THREE.SphereGeometry(0.065, 16, 12);
-    const mouthCavity = new THREE.Mesh(cavityGeo, mouthCavityMat);
-    mouthCavity.scale.set(1.25, 0.15, 0.5);
-    mouthCavity.position.set(0, 0, -0.015);
-    mouthGroup.add(mouthCavity);
-
-    const teethGeo = new THREE.BoxGeometry(0.09, 0.018, 0.02);
-    const upperTeeth = new THREE.Mesh(teethGeo, teethMat);
-    upperTeeth.position.set(0, 0.015, 0.005);
-    mouthGroup.add(upperTeeth);
-
-    const upperLipGeo = new THREE.CapsuleGeometry(0.016, 0.105, 8, 12);
-    const upperLip = new THREE.Mesh(upperLipGeo, lipMat);
-    upperLip.rotation.z = Math.PI / 2;
-    upperLip.position.set(0, 0.016, 0.018);
-    mouthGroup.add(upperLip);
-
-    const lowerLipGeo = new THREE.CapsuleGeometry(0.018, 0.095, 8, 12);
-    const lowerLip = new THREE.Mesh(lowerLipGeo, lipMat);
-    lowerLip.rotation.z = Math.PI / 2;
-    lowerLip.position.set(0, -0.016, 0.016);
-    mouthGroup.add(lowerLip);
 
     // Grounded Contact Plane
     const shadowPlaneGeo = new THREE.CircleGeometry(1.4, 32);
@@ -532,7 +317,7 @@ export const ThreeHumanAvatarStage: React.FC<ThreeHumanAvatarStageProps> = ({
       blinkAmount = THREE.MathUtils.damp(blinkAmount, targetBlink, 22, dt);
 
       // Emotion Tag -> Blendshape Targets
-      let targetSmile = 0.15;
+      let targetSmile = 0.34;
       let targetBrowH = 0;
       let targetBrowTilt = 0;
       if (st.emotionTag === 'SMILE') {
@@ -590,6 +375,9 @@ export const ThreeHumanAvatarStage: React.FC<ThreeHumanAvatarStageProps> = ({
         if (typeof ext.EyeBlinkLeft === 'number' && ext.EyeBlinkLeft > 0.2) {
           blinkAmount = Math.max(blinkAmount, ext.EyeBlinkLeft);
         }
+      } else if (st.isSpeaking && st.liveAudioJawOpen > 0.02) {
+        targetJaw = Math.min(0.92, Math.max(0.05, st.liveAudioJawOpen));
+        targetWidth = 0.88 + Math.sin(elapsed * 11.5) * 0.14 + targetJaw * 0.15;
       } else {
         const elapsedSpeech = Date.now() - st.speechStartedAt;
         const progress01 =
@@ -655,34 +443,50 @@ export const ThreeHumanAvatarStage: React.FC<ThreeHumanAvatarStageProps> = ({
         }
       }
 
-      if (!customContainer.visible && avatarRoot.visible) {
-        torsoGroup.position.y = Math.sin(elapsed * 1.3) * 0.012;
-        headGroup.position.y = 0.14 + Math.sin(elapsed * 1.3) * 0.014;
+      if (portraitContainer.visible && portraitRigRef.current) {
+        portraitRigRef.current.update({
+          jawOpen: curJawOpen,
+          mouthWidth: curMouthWidth,
+          smile: curSmile,
+          blinkAmount,
+          headX: curHeadX,
+          headY: curHeadY,
+          headZ: curHeadZ,
+          eyeX: curEyeX,
+          eyeY: curEyeY,
+          browHeight: curBrowHeight,
+          elapsed,
+        });
+      }
+
+      if (!customContainer.visible && !portraitContainer.visible && avatarRoot.visible) {
+        torsoGroup.position.y = Math.sin(elapsed * 1.3) * 0.011;
+        headGroup.position.y = 0.16 + Math.sin(elapsed * 1.3) * 0.013;
         headGroup.rotation.set(curHeadX, curHeadY, curHeadZ);
 
         leftEye.rotation.set(curEyeY, -Math.PI / 2 + curEyeX, 0);
         rightEye.rotation.set(curEyeY, -Math.PI / 2 + curEyeX, 0);
 
-        const lidRot = -0.45 + blinkAmount * 1.45;
+        const lidRot = lidOpenRotX + blinkAmount * 1.48;
         leftUpperLid.rotation.x = lidRot;
         rightUpperLid.rotation.x = lidRot;
 
-        leftBrow.position.y = 0.195 + curBrowHeight;
-        rightBrow.position.y = 0.195 + curBrowHeight;
-        leftBrow.rotation.z = Math.PI / 2 + 0.08 - curBrowTilt;
-        rightBrow.rotation.z = Math.PI / 2 - 0.08 + curBrowTilt;
+        leftBrow.position.y = browBaseY + curBrowHeight;
+        rightBrow.position.y = browBaseY + curBrowHeight;
+        leftBrow.rotation.z = browBaseRotZ - curBrowTilt;
+        rightBrow.rotation.z = -browBaseRotZ + curBrowTilt;
 
-        leftCheek.position.y = -0.08 + curSmile * 0.022;
-        rightCheek.position.y = -0.08 + curSmile * 0.022;
-        cheekMat.opacity = 0.22 + Math.max(0, curSmile) * 0.28;
+        leftCheek.position.y = cheekBaseY + curSmile * 0.018;
+        rightCheek.position.y = cheekBaseY + curSmile * 0.018;
+        cheekMat.opacity = 0.1 + Math.max(0, curSmile) * 0.16;
 
         // Apply Viseme Lip & Jaw Shapes
-        mouthGroup.scale.x = curMouthWidth + Math.max(0, curSmile) * 0.16;
-        upperLip.position.y = 0.014 + curJawOpen * 0.014 + curSmile * 0.008;
-        lowerLip.position.y = -0.014 - curJawOpen * 0.055 + curSmile * 0.004;
-        mouthCavity.scale.y = 0.12 + curJawOpen * 0.95;
+        mouthGroup.scale.x = curMouthWidth + Math.max(0, curSmile) * 0.18;
+        upperLip.position.y = 0.012 + curJawOpen * 0.014 + curSmile * 0.008;
+        lowerLip.position.y = -0.012 - curJawOpen * 0.055 + curSmile * 0.004;
+        mouthCavity.scale.y = 0.06 + curJawOpen * 0.95;
         mouthCavity.position.y = -curJawOpen * 0.018;
-        upperTeeth.visible = curJawOpen > 0.12 || curSmile > 0.4;
+        upperTeeth.visible = curJawOpen > 0.08 || curSmile > 0.25;
       }
 
       renderer.render(scene, camera);
@@ -718,7 +522,9 @@ export const ThreeHumanAvatarStage: React.FC<ThreeHumanAvatarStageProps> = ({
           }
         }
       });
-      irisTex.dispose();
+      portraitRigRef.current?.dispose();
+      portraitRigRef.current = null;
+      rig.dispose();
       envTex.dispose();
       renderer.dispose();
       if (renderer.domElement.parentNode === container) {
@@ -727,16 +533,89 @@ export const ThreeHumanAvatarStage: React.FC<ThreeHumanAvatarStageProps> = ({
       rendererRef.current = null;
       customRootRef.current = null;
       builtInRootRef.current = null;
+      portraitContainerRef.current = null;
       morphMeshesRef.current = [];
     };
   }, []);
 
-  // Load or clear Hyper3D ChatAvatar (.glb / .gltf / .fbx / .zip) model dynamically without recreating WebGLRenderer
+  // Load or update 2.5D Animated Portrait Rig when avatarMode or portrait source changes
   useEffect(() => {
+    const portraitContainer = portraitContainerRef.current;
     const customContainer = customRootRef.current;
     const builtInRoot = builtInRootRef.current;
     const renderer = rendererRef.current;
-    if (!customContainer || !builtInRoot || !renderer) return;
+    if (!portraitContainer || !customContainer || !builtInRoot || !renderer) return;
+
+    const wantPortrait =
+      avatarMode === 'studio_portrait' || avatarMode === 'custom_portrait';
+
+    if (!wantPortrait) {
+      portraitContainer.visible = false;
+      if (avatarMode === 'procedural_3d') {
+        customContainer.visible = false;
+        builtInRoot.visible = true;
+      }
+      return;
+    }
+
+    const usingCustomPhoto = avatarMode === 'custom_portrait' && Boolean(portraitImageUrl);
+    const src = usingCustomPhoto ? portraitImageUrl! : DEFAULT_STUDIO_PORTRAIT_URL;
+
+    let cancelled = false;
+
+    const clearPortrait = () => {
+      if (portraitRigRef.current) {
+        portraitContainer.remove(portraitRigRef.current.rootGroup);
+        portraitRigRef.current.dispose();
+        portraitRigRef.current = null;
+      }
+    };
+
+    void buildPortraitRig(src, renderer, {
+      removeCheckerboard: usingCustomPhoto ? portraitStripBg : true,
+      landmarks: usingCustomPhoto ? portraitLandmarks : STUDIO_PORTRAIT_LANDMARKS,
+    })
+      .then((newRig) => {
+        if (cancelled) {
+          newRig.dispose();
+          return;
+        }
+        clearPortrait();
+        portraitRigRef.current = newRig;
+        portraitContainer.add(newRig.rootGroup);
+        portraitContainer.visible = true;
+        customContainer.visible = false;
+        builtInRoot.visible = false;
+      })
+      .catch((err: unknown) => {
+        if (cancelled) return;
+        clearPortrait();
+        portraitContainer.visible = false;
+        builtInRoot.visible = true;
+        onAvatarModelError?.(
+          err instanceof Error ? err.message : 'Unable to initialize animated portrait.'
+        );
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [avatarMode, portraitImageUrl, portraitStripBg, onAvatarModelError]);
+
+  // Update portrait landmarks smoothly without rebuilding textures
+  useEffect(() => {
+    if (avatarMode === 'custom_portrait' && portraitRigRef.current) {
+      portraitRigRef.current.setLandmarks(portraitLandmarks);
+    }
+  }, [avatarMode, portraitLandmarks]);
+
+  // Load or clear Hyper3D ChatAvatar / GLB Mesh dynamically without recreating WebGLRenderer
+  useEffect(() => {
+    const customContainer = customRootRef.current;
+    const builtInRoot = builtInRootRef.current;
+    const portraitContainer = portraitContainerRef.current;
+    const renderer = rendererRef.current;
+    if (!customContainer || !builtInRoot || !portraitContainer || !renderer) return;
 
     const disposeMaterialTextures = (mat: THREE.Material) => {
       const candidate = mat as unknown as Record<string, unknown>;
@@ -766,10 +645,12 @@ export const ThreeHumanAvatarStage: React.FC<ThreeHumanAvatarStageProps> = ({
         });
       }
       customContainer.visible = false;
-      builtInRoot.visible = true;
+      if (avatarMode === 'procedural_3d' || avatarMode === 'custom_glb') {
+        builtInRoot.visible = true;
+      }
     };
 
-    if (!customAvatarFiles || customAvatarFiles.length === 0) {
+    if (avatarMode !== 'custom_glb' || !customAvatarFiles || customAvatarFiles.length === 0) {
       loadedFilesRef.current = null;
       clearCustom();
       return;
@@ -806,6 +687,7 @@ export const ThreeHumanAvatarStage: React.FC<ThreeHumanAvatarStageProps> = ({
         morphMeshesRef.current = loaded.morphMeshes;
         customContainer.add(root);
         customContainer.visible = true;
+        portraitContainer.visible = false;
         builtInRoot.visible = false;
         onAvatarModelLoaded?.(loaded.morphCount);
       })
@@ -822,7 +704,7 @@ export const ThreeHumanAvatarStage: React.FC<ThreeHumanAvatarStageProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [customAvatarFiles, onAvatarModelLoaded, onAvatarModelError]);
+  }, [avatarMode, customAvatarFiles, onAvatarModelLoaded, onAvatarModelError]);
 
   const emotionLabel =
     emotionTag === 'SMILE'

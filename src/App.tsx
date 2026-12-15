@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   PERSONALITY_PRESETS,
   SUPPORTED_LANGUAGES,
+  type AvatarMode,
   type CompanionMessage,
   type EmotionReading,
   type HotelReservation,
@@ -66,6 +67,11 @@ import type { PythonBackendHealth } from './components/Audio2FacePanel';
 import { CustomerDeskView } from './components/CustomerDeskView';
 import { StaffAdminConsole, type StaffSection } from './components/StaffAdminConsole';
 import { StaffPinModal } from './components/StaffPinModal';
+import { GeminiLiveClient } from './utils/geminiLiveClient';
+import {
+  STANDARD_PORTRAIT_LANDMARKS,
+  type PortraitLandmarks,
+} from './utils/portraitAnimator';
 
 const STORAGE_KEYS = {
   personality: 'lumen_companion_personality_v1',
@@ -76,6 +82,7 @@ const STORAGE_KEYS = {
   business: 'lumen_companion_business_rag_v1',
   reservations: 'lumen_hotel_reservations_v1',
   security: 'lumen_staff_security_v1',
+  portrait: 'lumen_portrait_avatar_v1',
 };
 
 const DEFAULT_PERSONALITY: PersonalityTraits = {
@@ -274,7 +281,29 @@ export default function App() {
   );
   const pythonWsRef = useRef<WebSocket | null>(null);
 
-  // Hyper3D ChatAvatar (.glb / .gltf / .fbx / .zip) custom 3D mesh state
+  // Animated Portrait & Hyper3D ChatAvatar (.glb / .gltf / .fbx / .zip) state
+  const savedPortrait = loadJson<{
+    avatarMode?: AvatarMode;
+    portraitImageUrl?: string | null;
+    portraitLandmarks?: PortraitLandmarks;
+    portraitStripBg?: boolean;
+  }>(STORAGE_KEYS.portrait, {});
+  const [avatarMode, setAvatarMode] = useState<AvatarMode>(() =>
+    savedPortrait.avatarMode && savedPortrait.avatarMode !== 'custom_glb'
+      ? savedPortrait.avatarMode
+      : 'studio_portrait'
+  );
+  const [portraitImageUrl, setPortraitImageUrl] = useState<string | null>(
+    savedPortrait.portraitImageUrl ?? null
+  );
+  const [portraitLandmarks, setPortraitLandmarks] = useState<PortraitLandmarks>(
+    savedPortrait.portraitLandmarks ?? STANDARD_PORTRAIT_LANDMARKS
+  );
+  const [portraitStripBg, setPortraitStripBg] = useState<boolean>(
+    savedPortrait.portraitStripBg ?? true
+  );
+  const [liveAudioJawOpen, setLiveAudioJawOpen] = useState<number>(0);
+
   const [customAvatarFiles, setCustomAvatarFiles] = useState<File[] | null>(null);
   const [customAvatarName, setCustomAvatarName] = useState<string | null>(null);
   const [customAvatarMorphCount, setCustomAvatarMorphCount] = useState<number>(0);
@@ -282,6 +311,9 @@ export default function App() {
 
   const micPipelineRef = useRef<LocalAudioPipeline | null>(null);
   const speechHandleRef = useRef<SpeechRecognitionHandle | null>(null);
+  const geminiLiveRef = useRef<GeminiLiveClient | null>(null);
+  const liveInputBufferRef = useRef<string>('');
+  const liveReplyIdRef = useRef<string | null>(null);
   const audioPlayerRef = useRef<HTMLAudioElement | null>(null);
   const lastProsodyReadingAt = useRef<number>(0);
   const servoControllerRef = useRef<HardwareServoController>(new HardwareServoController());
@@ -344,6 +376,25 @@ export default function App() {
       JSON.stringify({ pinEnabled: staffPinEnabled, pinCode: staffPinCode })
     );
   }, [staffPinEnabled, staffPinCode]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(
+        STORAGE_KEYS.portrait,
+        JSON.stringify({
+          avatarMode: avatarMode === 'custom_glb' ? 'studio_portrait' : avatarMode,
+          portraitImageUrl:
+            portraitImageUrl && portraitImageUrl.startsWith('data:') && portraitImageUrl.length < 3_500_000
+              ? portraitImageUrl
+              : null,
+          portraitLandmarks,
+          portraitStripBg,
+        })
+      );
+    } catch {
+      // Ignore localStorage quota overflow on large custom images
+    }
+  }, [avatarMode, portraitImageUrl, portraitLandmarks, portraitStripBg]);
 
   // Sync browser back/forward navigation between / (Customer) and /admin (Staff)
   useEffect(() => {
@@ -462,7 +513,7 @@ export default function App() {
         setPipelineStage(isMicActive && continuousLoop ? 'input_stt' : 'idle');
       };
 
-      if (effectiveEngine === 'cloud') {
+      if (effectiveEngine === 'cloud' || effectiveEngine === 'gemini_live') {
         try {
           setIsSpeaking(true);
           setSpeechStartedAt(Date.now());
@@ -600,6 +651,15 @@ export default function App() {
       };
 
       setMessages((prev) => [...prev, userMsg]);
+
+      if (processingMode === 'hybrid' && voiceEngine === 'gemini_live' && geminiLiveRef.current) {
+        liveReplyIdRef.current = null;
+        liveInputBufferRef.current = '';
+        setPipelineStage('brain_llm');
+        geminiLiveRef.current.sendText(text);
+        return;
+      }
+
       setIsThinking(true);
       setPipelineStage('brain_llm');
       const llmStart = performance.now();
@@ -936,6 +996,7 @@ export default function App() {
       prosody,
       targetLanguage,
       processingMode,
+      voiceEngine,
       personality,
       messages,
       ragEnabled,
@@ -987,6 +1048,12 @@ export default function App() {
     micPipelineRef.current = null;
     speechHandleRef.current?.stop();
     speechHandleRef.current = null;
+    geminiLiveRef.current?.disconnect();
+    geminiLiveRef.current = null;
+    liveInputBufferRef.current = '';
+    liveReplyIdRef.current = null;
+    setLiveAudioJawOpen(0);
+    setIsSpeaking(false);
     setIsMicActive(false);
     setSpeechRecognitionMode('idle');
     setProsody(DEFAULT_PROSODY);
@@ -997,6 +1064,115 @@ export default function App() {
   const startMicrophone = useCallback(async () => {
     if (isMicActive) return;
     setErrorBanner(null);
+
+    if (processingMode === 'hybrid' && voiceEngine === 'gemini_live') {
+      try {
+        liveInputBufferRef.current = '';
+        liveReplyIdRef.current = null;
+        const client = new GeminiLiveClient({
+          onReady: () => {
+            setIsMicActive(true);
+            setPipelineStage('input_stt');
+            setSpeechRecognitionMode('on_device');
+            setEmotionTag('SMILE');
+            setExpression('happy');
+          },
+          onAudioLevel: (jawOpen01, speaking) => {
+            setLiveAudioJawOpen(jawOpen01);
+            setIsSpeaking(speaking);
+            setProsody((prev) => ({
+              ...prev,
+              speaking,
+              rms: speaking ? Math.max(0.18, jawOpen01 * 0.45) : 0,
+            }));
+            setPipelineStage(speaking ? 'output_servo' : 'input_stt');
+          },
+          onInputTranscript: (chunk) => {
+            liveInputBufferRef.current += chunk;
+            setInterimTranscript(liveInputBufferRef.current.trim());
+          },
+          onOutputTranscript: (fullText) => {
+            const spokenSoFar = liveInputBufferRef.current.trim();
+            if (spokenSoFar) {
+              liveInputBufferRef.current = '';
+              setInterimTranscript('');
+              const guestMsg: CompanionMessage = {
+                id: `usr-live-${Date.now()}`,
+                role: 'user',
+                text: spokenSoFar,
+                languageCode: targetLanguage === 'auto' ? 'auto' : targetLanguage,
+                timestamp: Date.now(),
+                processingSource: 'cloud_gemini',
+              };
+              setMessages((prev) => [...prev, guestMsg]);
+            }
+
+            if (!liveReplyIdRef.current) {
+              const draftId = `bot-live-${Date.now()}`;
+              liveReplyIdRef.current = draftId;
+              setMessages((prev) => [
+                ...prev,
+                {
+                  id: draftId,
+                  role: 'companion',
+                  text: fullText,
+                  languageCode: targetLanguage === 'auto' ? 'en' : targetLanguage,
+                  timestamp: Date.now(),
+                  expression: 'happy',
+                  movement: 'nod',
+                  processingSource: 'cloud_gemini',
+                },
+              ]);
+              setEmotionTag('SMILE');
+              setExpression('happy');
+              triggerMovement('nod');
+            } else {
+              const targetId = liveReplyIdRef.current;
+              setMessages((prev) =>
+                prev.map((m) => (m.id === targetId ? { ...m, text: fullText } : m))
+              );
+            }
+          },
+          onTurnComplete: (completedText) => {
+            if (liveReplyIdRef.current && completedText) {
+              const targetId = liveReplyIdRef.current;
+              setMessages((prev) =>
+                prev.map((m) => (m.id === targetId ? { ...m, text: completedText } : m))
+              );
+            }
+            liveReplyIdRef.current = null;
+            liveInputBufferRef.current = '';
+            setInterimTranscript('');
+          },
+          onError: (msg) => {
+            setErrorBanner(msg);
+            stopMicrophone();
+          },
+          onClose: () => {
+            if (geminiLiveRef.current) {
+              stopMicrophone();
+            }
+          },
+        });
+
+        geminiLiveRef.current = client;
+        setIsMicActive(true);
+        setPipelineStage('input_stt');
+        await client.connect({
+          companyName: businessProfile.companyName,
+          receptionistName: personality.companionName || 'Elena',
+          receptionistTitle: businessProfile.receptionistTitle,
+          targetLanguage,
+          hotelGuide: businessProfile.rawDocument,
+          rooms: activeHotelRooms,
+          voiceName: 'Kore',
+        });
+      } catch {
+        setErrorBanner('Microphone access or live voice connection failed.');
+        stopMicrophone();
+      }
+      return;
+    }
 
     try {
       const pipeline = await startLocalMicrophonePipeline(
@@ -1055,17 +1231,36 @@ export default function App() {
       setErrorBanner('Microphone access was denied or unavailable in this browser.');
       stopMicrophone();
     }
-  }, [isMicActive, targetLanguage, processingMode, stopMicrophone]);
+  }, [
+    isMicActive,
+    targetLanguage,
+    processingMode,
+    voiceEngine,
+    businessProfile.companyName,
+    businessProfile.receptionistTitle,
+    businessProfile.rawDocument,
+    personality.companionName,
+    activeHotelRooms,
+    triggerMovement,
+    stopMicrophone,
+  ]);
 
   useEffect(() => {
     return () => {
       micPipelineRef.current?.stop();
       speechHandleRef.current?.stop();
+      geminiLiveRef.current?.disconnect();
     };
   }, []);
 
   useEffect(() => {
-    if (!isMicActive) return;
+    if (geminiLiveRef.current && (processingMode !== 'hybrid' || voiceEngine !== 'gemini_live')) {
+      stopMicrophone();
+    }
+  }, [processingMode, voiceEngine, stopMicrophone]);
+
+  useEffect(() => {
+    if (!isMicActive || geminiLiveRef.current) return;
     speechHandleRef.current?.stop();
     const langMeta =
       SUPPORTED_LANGUAGES.find((l) => l.code === targetLanguage) || SUPPORTED_LANGUAGES[1];
@@ -1396,6 +1591,7 @@ export default function App() {
     const primary =
       files.find((f) => /\.(glb|gltf|fbx|zip)$/i.test(f.name)) || files[0];
     setCustomAvatarName(primary ? primary.name : null);
+    setAvatarMode('custom_glb');
   }, []);
 
   const handleClearChatAvatarGlb = useCallback(() => {
@@ -1403,6 +1599,34 @@ export default function App() {
     setCustomAvatarName(null);
     setCustomAvatarMorphCount(0);
     setCustomAvatarError(null);
+    setAvatarMode('studio_portrait');
+  }, []);
+
+  const handleUploadPortraitFile = useCallback((file: File) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        setPortraitImageUrl(reader.result);
+        setPortraitLandmarks(STANDARD_PORTRAIT_LANDMARKS);
+        setPortraitStripBg(false);
+        setAvatarMode('custom_portrait');
+      }
+    };
+    reader.onerror = () => {
+      const objectUrl = URL.createObjectURL(file);
+      setPortraitImageUrl(objectUrl);
+      setPortraitLandmarks(STANDARD_PORTRAIT_LANDMARKS);
+      setPortraitStripBg(false);
+      setAvatarMode('custom_portrait');
+    };
+    reader.readAsDataURL(file);
+  }, []);
+
+  const handleResetPortrait = useCallback(() => {
+    setPortraitImageUrl(null);
+    setPortraitLandmarks(STANDARD_PORTRAIT_LANDMARKS);
+    setPortraitStripBg(true);
+    setAvatarMode('studio_portrait');
   }, []);
 
   const handleAvatarModelLoaded = useCallback((morphTargetCount: number) => {
@@ -1545,6 +1769,15 @@ export default function App() {
         onDisconnectPython={handleDisconnectPython}
         arkitTelemetry={arkitTelemetry}
         a2fLastMode={a2fLastMode}
+        avatarMode={avatarMode}
+        onChangeAvatarMode={setAvatarMode}
+        portraitImageUrl={portraitImageUrl}
+        portraitLandmarks={portraitLandmarks}
+        portraitStripBg={portraitStripBg}
+        onUploadPortraitFile={handleUploadPortraitFile}
+        onChangePortraitLandmarks={setPortraitLandmarks}
+        onTogglePortraitStripBg={setPortraitStripBg}
+        onResetPortrait={handleResetPortrait}
         customAvatarFiles={customAvatarFiles}
         customAvatarName={customAvatarName}
         customAvatarMorphCount={customAvatarMorphCount}
@@ -1599,6 +1832,7 @@ export default function App() {
         visemeTimeline={visemeTimeline}
         speechDurationMs={speechDurationMs}
         speechStartedAt={speechStartedAt}
+        liveAudioJawOpen={liveAudioJawOpen}
         externalArkitFrame={externalArkitFrame}
         onAvatarModelLoaded={handleAvatarModelLoaded}
         onAvatarModelError={handleAvatarModelError}
@@ -1636,7 +1870,12 @@ export default function App() {
         visemeTimeline={visemeTimeline}
         speechDurationMs={speechDurationMs}
         speechStartedAt={speechStartedAt}
+        liveAudioJawOpen={liveAudioJawOpen}
         externalArkitFrame={externalArkitFrame}
+        avatarMode={avatarMode}
+        portraitImageUrl={portraitImageUrl}
+        portraitLandmarks={portraitLandmarks}
+        portraitStripBg={portraitStripBg}
         customAvatarFiles={customAvatarFiles}
         onAvatarModelLoaded={handleAvatarModelLoaded}
         onAvatarModelError={handleAvatarModelError}

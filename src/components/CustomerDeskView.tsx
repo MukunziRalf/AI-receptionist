@@ -15,12 +15,14 @@ import {
 } from 'lucide-react';
 import {
   SUPPORTED_LANGUAGES,
+  type AvatarMode,
   type CompanionMessage,
   type HotelReservation,
   type PipelineStage,
   type ProsodyMetrics,
 } from '../types/companion';
 import type { ReceptionistEmotionTag, VisemeCode } from '../utils/visemeEngine';
+import type { PortraitLandmarks } from '../utils/portraitAnimator';
 import { ThreeHumanAvatarStage } from './ThreeHumanAvatarStage';
 
 interface CustomerDeskViewProps {
@@ -41,7 +43,12 @@ interface CustomerDeskViewProps {
   visemeTimeline: VisemeCode[];
   speechDurationMs: number;
   speechStartedAt: number;
+  liveAudioJawOpen?: number;
   externalArkitFrame: Record<string, number> | null;
+  avatarMode: AvatarMode;
+  portraitImageUrl: string | null;
+  portraitLandmarks: PortraitLandmarks;
+  portraitStripBg: boolean;
   customAvatarFiles: File[] | null;
   onAvatarModelLoaded: (morphCount: number) => void;
   onAvatarModelError: (msg: string) => void;
@@ -80,7 +87,12 @@ export const CustomerDeskView: React.FC<CustomerDeskViewProps> = ({
   visemeTimeline,
   speechDurationMs,
   speechStartedAt,
+  liveAudioJawOpen = 0,
   externalArkitFrame,
+  avatarMode,
+  portraitImageUrl,
+  portraitLandmarks,
+  portraitStripBg,
   customAvatarFiles,
   onAvatarModelLoaded,
   onAvatarModelError,
@@ -217,7 +229,12 @@ export const CustomerDeskView: React.FC<CustomerDeskViewProps> = ({
           visemeTimeline={visemeTimeline}
           speechDurationMs={speechDurationMs}
           speechStartedAt={speechStartedAt}
+          liveAudioJawOpen={liveAudioJawOpen}
           externalArkitFrame={externalArkitFrame}
+          avatarMode={avatarMode}
+          portraitImageUrl={portraitImageUrl}
+          portraitLandmarks={portraitLandmarks}
+          portraitStripBg={portraitStripBg}
           customAvatarFiles={customAvatarFiles}
           onAvatarModelLoaded={onAvatarModelLoaded}
           onAvatarModelError={onAvatarModelError}
