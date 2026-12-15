@@ -13,6 +13,7 @@ import {
   VolumeX,
 } from 'lucide-react';
 import {
+  PREBUILT_VOICES,
   SUPPORTED_LANGUAGES,
   type AvatarMode,
   type EmotionReading,
@@ -26,6 +27,7 @@ import {
   type ServoFrame,
   type TrainedVoiceCommand,
   type UserEmotion,
+  type VoiceGender,
   type VoiceOutputEngine,
 } from '../types/companion';
 import type { ArkitBlendshapeFrame } from '../utils/arkitBlendshapes';
@@ -100,8 +102,11 @@ interface StaffAdminConsoleProps {
   portraitImageUrl: string | null;
   portraitLandmarks: PortraitLandmarks;
   portraitStripBg: boolean;
+  isHydratingPortrait?: boolean;
+  isDetectingPortrait?: boolean;
   onUploadPortraitFile: (file: File) => void;
   onChangePortraitLandmarks: (landmarks: PortraitLandmarks) => void;
+  onAutoDetectPortrait?: () => void;
   onTogglePortraitStripBg: (strip: boolean) => void;
   onResetPortrait: () => void;
   customAvatarFiles: File[] | null;
@@ -121,6 +126,11 @@ interface StaffAdminConsoleProps {
   onChangeProcessingMode: (mode: ProcessingMode) => void;
   voiceEngine: VoiceOutputEngine;
   onChangeVoiceEngine: (engine: VoiceOutputEngine) => void;
+  voiceGender: VoiceGender;
+  onChangeVoiceGender: (gender: VoiceGender) => void;
+  voiceName: string;
+  onChangeVoiceName: (name: string) => void;
+  onPreviewVoice: () => void;
   speechRecognitionMode: 'on_device' | 'browser_speech' | 'acoustic_only' | 'idle';
   isMicActive: boolean;
   onStartMic: () => Promise<void>;
@@ -155,6 +165,7 @@ interface StaffAdminConsoleProps {
   autoSpeak: boolean;
   onToggleAutoSpeak: () => void;
   emotionTag: ReceptionistEmotionTag;
+  expressionIntensity?: number;
   isThinking: boolean;
   isSpeaking: boolean;
   visemeTimeline: VisemeCode[];
@@ -313,8 +324,10 @@ export const StaffAdminConsole: React.FC<StaffAdminConsoleProps> = (props) => {
               portraitImageUrl={props.portraitImageUrl}
               portraitLandmarks={props.portraitLandmarks}
               portraitStripBg={props.portraitStripBg}
+              isDetectingPortrait={props.isDetectingPortrait}
               onUploadPortraitFile={props.onUploadPortraitFile}
               onChangePortraitLandmarks={props.onChangePortraitLandmarks}
+              onAutoDetectPortrait={props.onAutoDetectPortrait}
               onTogglePortraitStripBg={props.onTogglePortraitStripBg}
               onResetPortrait={props.onResetPortrait}
               customAvatarName={props.customAvatarName}
@@ -339,6 +352,11 @@ export const StaffAdminConsole: React.FC<StaffAdminConsoleProps> = (props) => {
               onChangeProcessingMode={props.onChangeProcessingMode}
               voiceEngine={props.voiceEngine}
               onChangeVoiceEngine={props.onChangeVoiceEngine}
+              voiceGender={props.voiceGender}
+              onChangeVoiceGender={props.onChangeVoiceGender}
+              voiceName={props.voiceName}
+              onChangeVoiceName={props.onChangeVoiceName}
+              onPreviewVoice={props.onPreviewVoice}
               speechRecognitionMode={props.speechRecognitionMode}
               isMicActive={props.isMicActive}
               onStartMic={props.onStartMic}
@@ -518,6 +536,7 @@ export const StaffAdminConsole: React.FC<StaffAdminConsoleProps> = (props) => {
             companyName={props.businessProfile.companyName}
             receptionistTitle={props.businessProfile.receptionistTitle}
             emotionTag={props.emotionTag}
+            expressionIntensity={props.expressionIntensity ?? 0.85}
             pipelineStage={props.pipelineStage}
             isListening={props.isMicActive}
             isThinking={props.isThinking}
@@ -531,6 +550,7 @@ export const StaffAdminConsole: React.FC<StaffAdminConsoleProps> = (props) => {
             portraitImageUrl={props.portraitImageUrl}
             portraitLandmarks={props.portraitLandmarks}
             portraitStripBg={props.portraitStripBg}
+            isHydratingPortrait={props.isHydratingPortrait}
             customAvatarFiles={props.customAvatarFiles}
             onAvatarModelLoaded={props.onAvatarModelLoaded}
             onAvatarModelError={props.onAvatarModelError}
@@ -540,7 +560,43 @@ export const StaffAdminConsole: React.FC<StaffAdminConsoleProps> = (props) => {
           <div className="bg-[#0B0E17] border border-[#1E2636] rounded-lg p-4 flex flex-col gap-3">
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
               <span className="font-medium text-slate-200">Staff Live Test Sandbox</span>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="flex items-center bg-[#07090E] border border-[#1E2636] rounded p-0.5 text-[11px]">
+                  <button
+                    type="button"
+                    onClick={() => props.onChangeVoiceGender('female')}
+                    className={`px-2 py-0.5 rounded transition-colors ${
+                      props.voiceGender === 'female'
+                        ? 'bg-cyan-500/20 text-cyan-300'
+                        : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    Lady
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => props.onChangeVoiceGender('male')}
+                    className={`px-2 py-0.5 rounded transition-colors ${
+                      props.voiceGender === 'male'
+                        ? 'bg-cyan-500/20 text-cyan-300'
+                        : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    Male
+                  </button>
+                </div>
+                <select
+                  aria-label="Test Voice"
+                  value={props.voiceName}
+                  onChange={(e) => props.onChangeVoiceName(e.target.value)}
+                  className="bg-[#07090E] border border-[#1E2636] text-slate-200 rounded px-2 py-1 text-xs"
+                >
+                  {PREBUILT_VOICES.filter((v) => v.gender === props.voiceGender).map((v) => (
+                    <option key={v.id} value={v.id}>
+                      {v.label}
+                    </option>
+                  ))}
+                </select>
                 <label className="flex items-center gap-1.5 text-slate-400">
                   <Globe className="w-3.5 h-3.5 text-cyan-400" />
                   <select

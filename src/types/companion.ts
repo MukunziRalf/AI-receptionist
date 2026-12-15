@@ -30,7 +30,30 @@ export type UserEmotion =
 
 export type ProcessingMode = 'hybrid' | 'offline';
 export type VoiceOutputEngine = 'local' | 'cloud' | 'gemini_live';
+export type VoiceGender = 'female' | 'male';
 export type AvatarMode = 'studio_portrait' | 'custom_portrait' | 'procedural_3d' | 'custom_glb';
+
+export interface PrebuiltVoiceOption {
+  id: string;
+  label: string;
+  gender: VoiceGender;
+  tone: string;
+}
+
+export const PREBUILT_VOICES: PrebuiltVoiceOption[] = [
+  { id: 'Kore', label: 'Kore', gender: 'female', tone: 'Warm & poised lady concierge' },
+  { id: 'Aoede', label: 'Aoede', gender: 'female', tone: 'Bright & expressive lady host' },
+  { id: 'Leda', label: 'Leda', gender: 'female', tone: 'Gentle & refined calm voice' },
+  { id: 'Zephyr', label: 'Zephyr', gender: 'female', tone: 'Clear & upbeat hospitality' },
+  { id: 'Achernar', label: 'Achernar', gender: 'female', tone: 'Soft & soothing soprano' },
+  { id: 'Callirrhoe', label: 'Callirrhoe', gender: 'female', tone: 'Friendly & natural guest desk' },
+  { id: 'Despina', label: 'Despina', gender: 'female', tone: 'Smooth & inviting tone' },
+  { id: 'Erinome', label: 'Erinome', gender: 'female', tone: 'Crisp & articulate concierge' },
+  { id: 'Puck', label: 'Puck', gender: 'male', tone: 'Friendly & energetic host' },
+  { id: 'Charon', label: 'Charon', gender: 'male', tone: 'Calm & reassuring baritone' },
+  { id: 'Fenrir', label: 'Fenrir', gender: 'male', tone: 'Deep & assured executive' },
+  { id: 'Orus', label: 'Orus', gender: 'male', tone: 'Crisp & courteous desk lead' },
+];
 
 export interface LanguageOption {
   code: string;
@@ -50,6 +73,7 @@ export const SUPPORTED_LANGUAGES: LanguageOption[] = [
   { code: 'ko', name: 'Korean', nativeName: '한국어', speechLocale: 'ko-KR' },
   { code: 'pt', name: 'Portuguese', nativeName: 'Português', speechLocale: 'pt-BR' },
   { code: 'it', name: 'Italian', nativeName: 'Italiano', speechLocale: 'it-IT' },
+  { code: 'tr', name: 'Turkish', nativeName: 'Türkçe', speechLocale: 'tr-TR' },
   { code: 'hi', name: 'Hindi', nativeName: 'हिन्दी', speechLocale: 'hi-IN' },
   { code: 'ar', name: 'Arabic', nativeName: 'العربية', speechLocale: 'ar-SA' },
   { code: 'sw', name: 'Swahili', nativeName: 'Kiswahili', speechLocale: 'sw-KE' },

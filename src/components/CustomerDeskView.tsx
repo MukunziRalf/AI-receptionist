@@ -34,6 +34,7 @@ interface CustomerDeskViewProps {
   autoSpeak: boolean;
   onToggleAutoSpeak: () => void;
   emotionTag: ReceptionistEmotionTag;
+  expressionIntensity?: number;
   pipelineStage: PipelineStage;
   isMicActive: boolean;
   onStartMic: () => void;
@@ -49,6 +50,7 @@ interface CustomerDeskViewProps {
   portraitImageUrl: string | null;
   portraitLandmarks: PortraitLandmarks;
   portraitStripBg: boolean;
+  isHydratingPortrait?: boolean;
   customAvatarFiles: File[] | null;
   onAvatarModelLoaded: (morphCount: number) => void;
   onAvatarModelError: (msg: string) => void;
@@ -78,6 +80,7 @@ export const CustomerDeskView: React.FC<CustomerDeskViewProps> = ({
   autoSpeak,
   onToggleAutoSpeak,
   emotionTag,
+  expressionIntensity = 0.85,
   pipelineStage,
   isMicActive,
   onStartMic,
@@ -93,6 +96,7 @@ export const CustomerDeskView: React.FC<CustomerDeskViewProps> = ({
   portraitImageUrl,
   portraitLandmarks,
   portraitStripBg,
+  isHydratingPortrait = false,
   customAvatarFiles,
   onAvatarModelLoaded,
   onAvatarModelError,
@@ -222,6 +226,7 @@ export const CustomerDeskView: React.FC<CustomerDeskViewProps> = ({
           companyName={companyName}
           receptionistTitle={receptionistTitle}
           emotionTag={emotionTag}
+          expressionIntensity={expressionIntensity}
           pipelineStage={pipelineStage}
           isListening={isMicActive}
           isThinking={isThinking}
@@ -235,6 +240,7 @@ export const CustomerDeskView: React.FC<CustomerDeskViewProps> = ({
           portraitImageUrl={portraitImageUrl}
           portraitLandmarks={portraitLandmarks}
           portraitStripBg={portraitStripBg}
+          isHydratingPortrait={isHydratingPortrait}
           customAvatarFiles={customAvatarFiles}
           onAvatarModelLoaded={onAvatarModelLoaded}
           onAvatarModelError={onAvatarModelError}

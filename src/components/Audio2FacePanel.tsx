@@ -3,9 +3,11 @@ import {
   Check,
   Code2,
   Copy,
+  Crosshair,
   Download,
   FileUp,
   Image as ImageIcon,
+  Loader2,
   Plug,
   Radio,
   RefreshCw,
@@ -53,8 +55,10 @@ interface Audio2FacePanelProps {
   portraitImageUrl: string | null;
   portraitLandmarks: PortraitLandmarks;
   portraitStripBg: boolean;
+  isDetectingPortrait?: boolean;
   onUploadPortraitFile: (file: File) => void;
   onChangePortraitLandmarks: (landmarks: PortraitLandmarks) => void;
+  onAutoDetectPortrait?: () => void;
   onTogglePortraitStripBg: (strip: boolean) => void;
   onResetPortrait: () => void;
   customAvatarName: string | null;
@@ -63,6 +67,8 @@ interface Audio2FacePanelProps {
   onUploadChatAvatarFiles: (files: File[]) => void;
   onClearChatAvatarGlb: () => void;
 }
+
+type LandmarkPlacementTarget = 'leftEye' | 'rightEye' | 'mouth';
 
 export const Audio2FacePanel: React.FC<Audio2FacePanelProps> = ({
   pythonServerUrl,
@@ -81,8 +87,10 @@ export const Audio2FacePanel: React.FC<Audio2FacePanelProps> = ({
   portraitImageUrl,
   portraitLandmarks,
   portraitStripBg,
+  isDetectingPortrait = false,
   onUploadPortraitFile,
   onChangePortraitLandmarks,
+  onAutoDetectPortrait,
   onTogglePortraitStripBg,
   onResetPortrait,
   customAvatarName,
@@ -97,6 +105,7 @@ export const Audio2FacePanel: React.FC<Audio2FacePanelProps> = ({
   const [selectedFilePath, setSelectedFilePath] = useState<string>('python_backend/main.py');
   const [copiedPath, setCopiedPath] = useState<string | null>(null);
   const [showCodeBrowser, setShowCodeBrowser] = useState<boolean>(false);
+  const [placementTarget, setPlacementTarget] = useState<LandmarkPlacementTarget>('leftEye');
 
   useEffect(() => {
     if (!showCodeBrowser || bundleFiles.length > 0) return;
@@ -148,6 +157,24 @@ export const Audio2FacePanel: React.FC<Audio2FacePanelProps> = ({
     URL.revokeObjectURL(url);
   };
 
+  const handleClickPreview = (e: React.MouseEvent<HTMLDivElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+    const nx = Math.max(0.12, Math.min(0.88, (e.clientX - rect.left) / rect.width));
+    const ny = Math.max(0.12, Math.min(0.82, (e.clientY - rect.top) / rect.height));
+    const rounded = { x: Number(nx.toFixed(3)), y: Number(ny.toFixed(3)) };
+
+    if (placementTarget === 'leftEye') {
+      onChangePortraitLandmarks({ ...portraitLandmarks, leftEye: rounded });
+      setPlacementTarget('rightEye');
+    } else if (placementTarget === 'rightEye') {
+      onChangePortraitLandmarks({ ...portraitLandmarks, rightEye: rounded });
+      setPlacementTarget('mouth');
+    } else {
+      onChangePortraitLandmarks({ ...portraitLandmarks, mouth: rounded });
+    }
+  };
+
   return (
     <div className="flex flex-col gap-5 p-5 overflow-y-auto h-full">
       {/* Receptionist Face & Portrait Studio */}
@@ -184,7 +211,7 @@ export const Audio2FacePanel: React.FC<Audio2FacePanelProps> = ({
         </div>
 
         <p className="text-xs text-slate-400 leading-relaxed mb-3">
-          For the most lifelike results, upload a front-facing bust portrait with soft studio lighting and a relaxed closed-mouth expression (720p+ PNG or Imagen/Nano Banana portrait). Eye blinks, 3D head parallax, and lip-sync deform automatically in real time.
+          Upload any front-facing portrait photo. Eyes and mouth are auto-detected for real blinking and lip-sync, and you can tap directly on the photo below to fine-tune eye or mouth positions.
         </p>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -220,73 +247,234 @@ export const Audio2FacePanel: React.FC<Audio2FacePanelProps> = ({
         </div>
 
         {avatarMode === 'custom_portrait' && portraitImageUrl && (
-          <div className="mt-3 p-3 bg-[#07090E] border border-[#1E2636] rounded flex flex-col gap-2.5">
-            <div className="flex items-center justify-between text-xs">
-              <span className="text-slate-300 font-medium">Custom Portrait Landmark Alignment</span>
-              <label className="flex items-center gap-1.5 text-[11px] text-slate-300 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={portraitStripBg}
-                  onChange={(e) => onTogglePortraitStripBg(e.target.checked)}
-                  className="accent-cyan-500"
-                />
-                <span>Strip Light/Grid Backdrop</span>
-              </label>
+          <div className="mt-3 p-3 bg-[#07090E] border border-[#1E2636] rounded flex flex-col gap-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="text-slate-200 font-medium">Organize Eyes & Mouth on Photo</span>
+              <div className="flex items-center gap-3">
+                {onAutoDetectPortrait && (
+                  <button
+                    type="button"
+                    disabled={isDetectingPortrait}
+                    onClick={onAutoDetectPortrait}
+                    className="flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-300 border border-cyan-500/40 rounded transition-colors disabled:opacity-60"
+                  >
+                    {isDetectingPortrait ? (
+                      <Loader2 className="w-3 h-3 animate-spin" />
+                    ) : (
+                      <Crosshair className="w-3 h-3" />
+                    )}
+                    <span>{isDetectingPortrait ? 'Detecting Face...' : 'Auto-Detect Face'}</span>
+                  </button>
+                )}
+                <label className="flex items-center gap-1.5 text-[11px] text-slate-300 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={portraitStripBg}
+                    onChange={(e) => onTogglePortraitStripBg(e.target.checked)}
+                    className="accent-cyan-500"
+                  />
+                  <span>Strip Light/Grid Backdrop</span>
+                </label>
+              </div>
             </div>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-[11px]">
-              <label className="flex flex-col gap-1 text-slate-400">
-                <span>Eyes Height ({Math.round(portraitLandmarks.leftEye.y * 100)}%)</span>
-                <input
-                  type="range"
-                  min={0.22}
-                  max={0.48}
-                  step={0.005}
-                  value={portraitLandmarks.leftEye.y}
-                  onChange={(e) => {
-                    const ny = Number(e.target.value);
-                    onChangePortraitLandmarks({
-                      ...portraitLandmarks,
-                      leftEye: { ...portraitLandmarks.leftEye, y: ny },
-                      rightEye: { ...portraitLandmarks.rightEye, y: ny },
-                    });
+
+            <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-start">
+              {/* Interactive Photo Target Preview */}
+              <div className="sm:col-span-5 flex flex-col gap-1.5">
+                <div
+                  role="button"
+                  tabIndex={0}
+                  onClick={handleClickPreview}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      onAutoDetectPortrait?.();
+                    }
                   }}
-                  className="accent-cyan-500"
-                />
-              </label>
-              <label className="flex flex-col gap-1 text-slate-400">
-                <span>Mouth Height ({Math.round(portraitLandmarks.mouth.y * 100)}%)</span>
-                <input
-                  type="range"
-                  min={0.36}
-                  max={0.62}
-                  step={0.005}
-                  value={portraitLandmarks.mouth.y}
-                  onChange={(e) =>
-                    onChangePortraitLandmarks({
-                      ...portraitLandmarks,
-                      mouth: { ...portraitLandmarks.mouth, y: Number(e.target.value) },
-                    })
-                  }
-                  className="accent-cyan-500"
-                />
-              </label>
-              <label className="flex flex-col gap-1 text-slate-400">
-                <span>Mouth Width ({Math.round(portraitLandmarks.mouthWidth * 100)}%)</span>
-                <input
-                  type="range"
-                  min={0.08}
-                  max={0.22}
-                  step={0.005}
-                  value={portraitLandmarks.mouthWidth}
-                  onChange={(e) =>
-                    onChangePortraitLandmarks({
-                      ...portraitLandmarks,
-                      mouthWidth: Number(e.target.value),
-                    })
-                  }
-                  className="accent-cyan-500"
-                />
-              </label>
+                  title="Click directly on the Left Eye, Right Eye, or Mouth to position animation"
+                  className="relative w-full aspect-square bg-[#111622] border border-[#1E2636] rounded overflow-hidden cursor-crosshair select-none"
+                >
+                  <img
+                    src={portraitImageUrl}
+                    alt="Portrait landmark guide"
+                    className="w-full h-full object-fill pointer-events-none"
+                  />
+                  {/* Left Eye Overlay */}
+                  <div
+                    className={`absolute -translate-x-1/2 -translate-y-1/2 rounded-full border-2 pointer-events-none transition-all ${
+                      placementTarget === 'leftEye'
+                        ? 'border-cyan-300 bg-cyan-400/25 shadow-[0_0_8px_rgba(34,211,238,0.8)]'
+                        : 'border-cyan-400/80 bg-cyan-400/10'
+                    }`}
+                    style={{
+                      left: `${portraitLandmarks.leftEye.x * 100}%`,
+                      top: `${portraitLandmarks.leftEye.y * 100}%`,
+                      width: `${portraitLandmarks.eyeRadius * 200}%`,
+                      height: `${portraitLandmarks.eyeRadius * 145}%`,
+                    }}
+                  />
+                  {/* Right Eye Overlay */}
+                  <div
+                    className={`absolute -translate-x-1/2 -translate-y-1/2 rounded-full border-2 pointer-events-none transition-all ${
+                      placementTarget === 'rightEye'
+                        ? 'border-emerald-300 bg-emerald-400/25 shadow-[0_0_8px_rgba(52,211,153,0.8)]'
+                        : 'border-emerald-400/80 bg-emerald-400/10'
+                    }`}
+                    style={{
+                      left: `${portraitLandmarks.rightEye.x * 100}%`,
+                      top: `${portraitLandmarks.rightEye.y * 100}%`,
+                      width: `${portraitLandmarks.eyeRadius * 200}%`,
+                      height: `${portraitLandmarks.eyeRadius * 145}%`,
+                    }}
+                  />
+                  {/* Mouth Overlay */}
+                  <div
+                    className={`absolute -translate-x-1/2 -translate-y-1/2 rounded-full border-2 pointer-events-none transition-all ${
+                      placementTarget === 'mouth'
+                        ? 'border-amber-300 bg-amber-400/25 shadow-[0_0_8px_rgba(251,191,36,0.8)]'
+                        : 'border-amber-400/80 bg-amber-400/10'
+                    }`}
+                    style={{
+                      left: `${portraitLandmarks.mouth.x * 100}%`,
+                      top: `${portraitLandmarks.mouth.y * 100}%`,
+                      width: `${portraitLandmarks.mouthWidth * 100}%`,
+                      height: `${Math.max(5, portraitLandmarks.mouthWidth * 42)}%`,
+                    }}
+                  />
+                </div>
+                <span className="text-[10px] text-slate-400 text-center">
+                  Tap photo to place:{' '}
+                  <strong className="text-slate-200">
+                    {placementTarget === 'leftEye'
+                      ? 'Left Eye'
+                      : placementTarget === 'rightEye'
+                        ? 'Right Eye'
+                        : 'Mouth'}
+                  </strong>
+                </span>
+              </div>
+
+              {/* Target Buttons & Fine Sliders */}
+              <div className="sm:col-span-7 flex flex-col gap-2.5 text-[11px]">
+                <div className="grid grid-cols-3 gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setPlacementTarget('leftEye')}
+                    className={`px-2 py-1.5 rounded border text-center font-medium transition-colors ${
+                      placementTarget === 'leftEye'
+                        ? 'bg-cyan-500/20 border-cyan-400 text-cyan-200'
+                        : 'bg-[#0B0E17] border-[#1E2636] text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    1. Left Eye
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPlacementTarget('rightEye')}
+                    className={`px-2 py-1.5 rounded border text-center font-medium transition-colors ${
+                      placementTarget === 'rightEye'
+                        ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200'
+                        : 'bg-[#0B0E17] border-[#1E2636] text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    2. Right Eye
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPlacementTarget('mouth')}
+                    className={`px-2 py-1.5 rounded border text-center font-medium transition-colors ${
+                      placementTarget === 'mouth'
+                        ? 'bg-amber-500/20 border-amber-400 text-amber-200'
+                        : 'bg-[#0B0E17] border-[#1E2636] text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    3. Mouth
+                  </button>
+                </div>
+
+                <label className="flex flex-col gap-1 text-slate-400">
+                  <span>
+                    Eyes Vertical Position ({Math.round(portraitLandmarks.leftEye.y * 100)}%)
+                  </span>
+                  <input
+                    type="range"
+                    min={0.16}
+                    max={0.62}
+                    step={0.005}
+                    value={portraitLandmarks.leftEye.y}
+                    onChange={(e) => {
+                      const ny = Number(e.target.value);
+                      const delta = ny - portraitLandmarks.leftEye.y;
+                      onChangePortraitLandmarks({
+                        ...portraitLandmarks,
+                        leftEye: { ...portraitLandmarks.leftEye, y: ny },
+                        rightEye: {
+                          ...portraitLandmarks.rightEye,
+                          y: Math.max(0.16, Math.min(0.62, portraitLandmarks.rightEye.y + delta)),
+                        },
+                      });
+                    }}
+                    className="accent-cyan-500"
+                  />
+                </label>
+
+                <label className="flex flex-col gap-1 text-slate-400">
+                  <span>
+                    Mouth Vertical Position ({Math.round(portraitLandmarks.mouth.y * 100)}%)
+                  </span>
+                  <input
+                    type="range"
+                    min={0.28}
+                    max={0.78}
+                    step={0.005}
+                    value={portraitLandmarks.mouth.y}
+                    onChange={(e) =>
+                      onChangePortraitLandmarks({
+                        ...portraitLandmarks,
+                        mouth: { ...portraitLandmarks.mouth, y: Number(e.target.value) },
+                      })
+                    }
+                    className="accent-amber-500"
+                  />
+                </label>
+
+                <div className="grid grid-cols-2 gap-2.5">
+                  <label className="flex flex-col gap-1 text-slate-400">
+                    <span>Eye Size ({Math.round(portraitLandmarks.eyeRadius * 1000) / 10}%)</span>
+                    <input
+                      type="range"
+                      min={0.018}
+                      max={0.065}
+                      step={0.002}
+                      value={portraitLandmarks.eyeRadius}
+                      onChange={(e) =>
+                        onChangePortraitLandmarks({
+                          ...portraitLandmarks,
+                          eyeRadius: Number(e.target.value),
+                        })
+                      }
+                      className="accent-cyan-500"
+                    />
+                  </label>
+                  <label className="flex flex-col gap-1 text-slate-400">
+                    <span>Mouth Width ({Math.round(portraitLandmarks.mouthWidth * 100)}%)</span>
+                    <input
+                      type="range"
+                      min={0.06}
+                      max={0.22}
+                      step={0.005}
+                      value={portraitLandmarks.mouthWidth}
+                      onChange={(e) =>
+                        onChangePortraitLandmarks({
+                          ...portraitLandmarks,
+                          mouthWidth: Number(e.target.value),
+                        })
+                      }
+                      className="accent-amber-500"
+                    />
+                  </label>
+                </div>
+              </div>
             </div>
           </div>
         )}

@@ -26,6 +26,7 @@ interface ThreeHumanAvatarStageProps {
   companyName: string;
   receptionistTitle: string;
   emotionTag: ReceptionistEmotionTag;
+  expressionIntensity?: number;
   pipelineStage: PipelineStage;
   isListening: boolean;
   isThinking: boolean;
@@ -39,6 +40,7 @@ interface ThreeHumanAvatarStageProps {
   portraitImageUrl?: string | null;
   portraitLandmarks?: PortraitLandmarks;
   portraitStripBg?: boolean;
+  isHydratingPortrait?: boolean;
   customAvatarFiles?: File[] | null;
   onAvatarModelLoaded?: (morphTargetCount: number) => void;
   onAvatarModelError?: (errorMsg: string) => void;
@@ -54,6 +56,7 @@ export const ThreeHumanAvatarStage: React.FC<ThreeHumanAvatarStageProps> = ({
   companyName,
   receptionistTitle,
   emotionTag,
+  expressionIntensity = 0.85,
   pipelineStage,
   isListening,
   isThinking,
@@ -67,6 +70,7 @@ export const ThreeHumanAvatarStage: React.FC<ThreeHumanAvatarStageProps> = ({
   portraitImageUrl = null,
   portraitLandmarks = STUDIO_PORTRAIT_LANDMARKS,
   portraitStripBg = true,
+  isHydratingPortrait = false,
   customAvatarFiles = null,
   onAvatarModelLoaded,
   onAvatarModelError,
@@ -86,6 +90,7 @@ export const ThreeHumanAvatarStage: React.FC<ThreeHumanAvatarStageProps> = ({
   // Mutable refs so React prop updates never re-initialize the WebGL context
   const stateRef = useRef({
     emotionTag,
+    expressionIntensity,
     isListening,
     isThinking,
     isSpeaking,
@@ -102,6 +107,7 @@ export const ThreeHumanAvatarStage: React.FC<ThreeHumanAvatarStageProps> = ({
   stateRef.current = {
     ...stateRef.current,
     emotionTag,
+    expressionIntensity,
     isListening,
     isThinking,
     isSpeaking,
@@ -141,7 +147,7 @@ export const ThreeHumanAvatarStage: React.FC<ThreeHumanAvatarStageProps> = ({
     });
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.08;
+    renderer.toneMappingExposure = 0.96;
     renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
     renderer.setSize(width, height);
     renderer.shadowMap.enabled = !isSoftwareGl;
@@ -150,8 +156,80 @@ export const ThreeHumanAvatarStage: React.FC<ThreeHumanAvatarStageProps> = ({
     container.appendChild(renderer.domElement);
 
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color('#090D16');
-    scene.fog = new THREE.Fog('#090D16', 5, 14);
+    scene.background = new THREE.Color('#211B18');
+    scene.fog = new THREE.Fog('#211B18', 6.5, 16);
+
+    // Soft-focus Photorealistic Warm Hotel Lobby Architectural Backdrop
+    const lobbyCanvas = document.createElement('canvas');
+    lobbyCanvas.width = 1024;
+    lobbyCanvas.height = 640;
+    const lctx = lobbyCanvas.getContext('2d');
+    if (lctx) {
+      // Warm sunlit marble & walnut lobby gradient
+      const bgGrad = lctx.createLinearGradient(0, 0, 0, 640);
+      bgGrad.addColorStop(0, '#2C231D');
+      bgGrad.addColorStop(0.42, '#4A382B');
+      bgGrad.addColorStop(0.76, '#362921');
+      bgGrad.addColorStop(1, '#1E1714');
+      lctx.fillStyle = bgGrad;
+      lctx.fillRect(0, 0, 1024, 640);
+
+      // Soft warm daylight halo behind receptionist
+      const halo = lctx.createRadialGradient(512, 260, 30, 512, 280, 420);
+      halo.addColorStop(0, 'rgba(255, 232, 198, 0.34)');
+      halo.addColorStop(0.5, 'rgba(218, 172, 126, 0.14)');
+      halo.addColorStop(1, 'rgba(30, 23, 20, 0)');
+      lctx.fillStyle = halo;
+      lctx.fillRect(0, 0, 1024, 640);
+
+      // Architectural marble lobby columns & sunlit atrium panels (blurred depth cues)
+      lctx.fillStyle = 'rgba(255, 240, 220, 0.06)';
+      lctx.fillRect(95, 40, 110, 480);
+      lctx.fillRect(820, 40, 110, 480);
+      lctx.fillStyle = 'rgba(24, 18, 14, 0.24)';
+      lctx.fillRect(215, 20, 45, 520);
+      lctx.fillRect(765, 20, 45, 520);
+
+      // Soft out-of-focus chandelier & wall-sconce bokeh lights
+      const bokehLights = [
+        { x: 165, y: 120, r: 42, a: 0.22 },
+        { x: 240, y: 155, r: 28, a: 0.16 },
+        { x: 855, y: 125, r: 44, a: 0.22 },
+        { x: 785, y: 160, r: 26, a: 0.15 },
+        { x: 350, y: 85, r: 22, a: 0.14 },
+        { x: 675, y: 88, r: 22, a: 0.14 },
+        { x: 512, y: 70, r: 58, a: 0.18 },
+      ];
+      for (const b of bokehLights) {
+        const bg = lctx.createRadialGradient(b.x, b.y, 2, b.x, b.y, b.r);
+        bg.addColorStop(0, `rgba(255, 236, 190, ${b.a})`);
+        bg.addColorStop(0.55, `rgba(255, 205, 140, ${b.a * 0.45})`);
+        bg.addColorStop(1, 'rgba(255, 205, 140, 0)');
+        lctx.fillStyle = bg;
+        lctx.beginPath();
+        lctx.arc(b.x, b.y, b.r, 0, Math.PI * 2);
+        lctx.fill();
+      }
+
+      // Subtle travertine concierge desk horizon at bottom edge
+      const deskGrad = lctx.createLinearGradient(0, 500, 0, 640);
+      deskGrad.addColorStop(0, 'rgba(72, 56, 44, 0)');
+      deskGrad.addColorStop(0.45, 'rgba(88, 68, 52, 0.55)');
+      deskGrad.addColorStop(1, 'rgba(38, 28, 22, 0.92)');
+      lctx.fillStyle = deskGrad;
+      lctx.fillRect(0, 500, 1024, 140);
+    }
+
+    const lobbyTex = new THREE.CanvasTexture(lobbyCanvas);
+    lobbyTex.colorSpace = THREE.SRGBColorSpace;
+    const backdropGeo = new THREE.PlaneGeometry(8.6, 5.4);
+    const backdropMat = new THREE.MeshBasicMaterial({
+      map: lobbyTex,
+      depthWrite: false,
+    });
+    const backdropMesh = new THREE.Mesh(backdropGeo, backdropMat);
+    backdropMesh.position.set(0, -0.05, -2.5);
+    scene.add(backdropMesh);
 
     const pmremGenerator = new THREE.PMREMGenerator(renderer);
     const roomEnv = new RoomEnvironment();
@@ -164,11 +242,11 @@ export const ThreeHumanAvatarStage: React.FC<ThreeHumanAvatarStageProps> = ({
     camera.position.set(0, -0.05, 3.45);
     camera.lookAt(0, -0.15, 0);
 
-    // 3-Point Warm Portrait Studio Lighting Rig
-    const hemiLight = new THREE.HemisphereLight('#DCE8FA', '#1E2534', 0.92);
+    // 3-Point Balanced Warm Portrait Studio Lighting Rig (preserves true portrait colors)
+    const hemiLight = new THREE.HemisphereLight('#FFF5EA', '#362A22', 0.72);
     scene.add(hemiLight);
 
-    const keyLight = new THREE.DirectionalLight('#FFF3E6', 1.65);
+    const keyLight = new THREE.DirectionalLight('#FFF9F0', 1.08);
     keyLight.position.set(2.1, 2.8, 2.9);
     if (!isSoftwareGl) {
       keyLight.castShadow = true;
@@ -178,11 +256,11 @@ export const ThreeHumanAvatarStage: React.FC<ThreeHumanAvatarStageProps> = ({
     }
     scene.add(keyLight);
 
-    const fillLight = new THREE.DirectionalLight('#C2D7F8', 0.72);
+    const fillLight = new THREE.DirectionalLight('#F2E4D4', 0.48);
     fillLight.position.set(-2.4, 1.3, 2.1);
     scene.add(fillLight);
 
-    const rimLight = new THREE.DirectionalLight('#FFE5CC', 0.95);
+    const rimLight = new THREE.DirectionalLight('#FFE8C8', 0.65);
     rimLight.position.set(-0.4, 2.4, -2.4);
     scene.add(rimLight);
 
@@ -211,6 +289,7 @@ export const ThreeHumanAvatarStage: React.FC<ThreeHumanAvatarStageProps> = ({
       cheekBaseY,
       lidOpenRotX,
     } = rig;
+    avatarRoot.visible = stateRef.current.avatarMode === 'procedural_3d';
     scene.add(avatarRoot);
     builtInRootRef.current = avatarRoot;
 
@@ -308,35 +387,44 @@ export const ThreeHumanAvatarStage: React.FC<ThreeHumanAvatarStageProps> = ({
       const elapsed = clock.getElapsedTime();
       const st = stateRef.current;
 
-      // Natural autonomous blink cycle
+      // Natural crisp 140ms autonomous blink cycle every 2.8 - 5.4s
       blinkTimer -= dt;
       if (blinkTimer <= 0) {
-        blinkTimer = 2.6 + Math.random() * 2.8;
+        blinkTimer = 2.8 + Math.random() * 2.6;
       }
-      const targetBlink = blinkTimer > 2.48 ? 1 : 0;
-      blinkAmount = THREE.MathUtils.damp(blinkAmount, targetBlink, 22, dt);
+      const targetBlink = blinkTimer < 0.14 ? 1 : 0;
+      blinkAmount = THREE.MathUtils.damp(blinkAmount, targetBlink, 26, dt);
 
-      // Emotion Tag -> Blendshape Targets
+      // Emotion Tag -> Blendshape Targets (scaled by expressionIntensity from set_expression tool)
+      const emoScale = Math.max(0.25, Math.min(1.15, st.expressionIntensity ?? 0.85));
       let targetSmile = 0.34;
       let targetBrowH = 0;
       let targetBrowTilt = 0;
-      if (st.emotionTag === 'SMILE') {
-        targetSmile = 0.95;
-        targetBrowH = 0.016;
+      if (st.emotionTag === 'LAUGH') {
+        targetSmile = 1.24 * emoScale;
+        targetBrowH = 0.024 * emoScale;
+        targetBrowTilt = 0.08;
+      } else if (st.emotionTag === 'SMILE') {
+        targetSmile = 0.98 * emoScale;
+        targetBrowH = 0.018 * emoScale;
         targetBrowTilt = 0.05;
+      } else if (st.emotionTag === 'WARM_NOD') {
+        targetSmile = 0.82 * emoScale;
+        targetBrowH = 0.014 * emoScale;
+        targetBrowTilt = 0.04;
       } else if (st.emotionTag === 'EMPATHETIC') {
-        targetSmile = -0.15;
-        targetBrowH = 0.012;
-        targetBrowTilt = -0.18;
+        targetSmile = -0.15 * emoScale;
+        targetBrowH = 0.014 * emoScale;
+        targetBrowTilt = -0.18 * emoScale;
       } else if (st.emotionTag === 'SURPRISED') {
         targetSmile = 0.1;
-        targetBrowH = 0.036;
+        targetBrowH = 0.038 * emoScale;
         targetBrowTilt = 0.1;
       }
 
-      // Thinking / Listening / Speaking Head Kinematics
+      // Thinking / Listening / Speaking Head Kinematics + Continuous Gentle Idle Nodding
       let targetHeadY = st.gazeX * 0.16 + Math.sin(elapsed * 0.65) * 0.035;
-      let targetHeadX = -st.gazeY * 0.08 + Math.sin(elapsed * 0.9) * 0.018;
+      let targetHeadX = -st.gazeY * 0.08 + Math.sin(elapsed * 0.9) * 0.022;
       let targetHeadZ = 0;
       let targetEyeX = st.gazeX * 0.28;
       let targetEyeY = -st.gazeY * 0.18;
@@ -348,11 +436,13 @@ export const ThreeHumanAvatarStage: React.FC<ThreeHumanAvatarStageProps> = ({
         targetEyeX = 0.25;
         targetEyeY = 0.16;
       } else if (st.isListening) {
-        targetHeadX = 0.05 + Math.sin(elapsed * 2.2) * 0.025;
+        targetHeadX = 0.05 + Math.sin(elapsed * 2.2) * 0.032;
         targetHeadZ = 0.03;
       } else if (st.isSpeaking) {
         targetHeadX = Math.sin(elapsed * 3.1) * 0.035;
         targetHeadY = st.gazeX * 0.1 + Math.sin(elapsed * 1.4) * 0.04;
+      } else if (st.emotionTag === 'WARM_NOD') {
+        targetHeadX += Math.sin(elapsed * 3.8) * 0.045;
       }
 
       // Phoneme-to-Viseme OR Live Audio2Face ARKit Frame Driving
@@ -420,7 +510,8 @@ export const ThreeHumanAvatarStage: React.FC<ThreeHumanAvatarStageProps> = ({
                 { jawOpen: curJawOpen, mouthWidth: curMouthWidth },
                 st.emotionTag,
                 st.isSpeaking,
-                blinkAmount
+                blinkAmount,
+                st.expressionIntensity ?? 0.85
               ) as unknown as Record<string, number>);
 
           for (const entry of morphMeshesRef.current) {
@@ -524,6 +615,7 @@ export const ThreeHumanAvatarStage: React.FC<ThreeHumanAvatarStageProps> = ({
       });
       portraitRigRef.current?.dispose();
       portraitRigRef.current = null;
+      lobbyTex.dispose();
       rig.dispose();
       envTex.dispose();
       renderer.dispose();
@@ -555,6 +647,14 @@ export const ThreeHumanAvatarStage: React.FC<ThreeHumanAvatarStageProps> = ({
         customContainer.visible = false;
         builtInRoot.visible = true;
       }
+      return;
+    }
+
+    // Never flash the 3D procedural avatar while portrait texture is loading or hydrating
+    builtInRoot.visible = false;
+    customContainer.visible = false;
+
+    if (avatarMode === 'custom_portrait' && isHydratingPortrait) {
       return;
     }
 
@@ -600,7 +700,7 @@ export const ThreeHumanAvatarStage: React.FC<ThreeHumanAvatarStageProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [avatarMode, portraitImageUrl, portraitStripBg, onAvatarModelError]);
+  }, [avatarMode, portraitImageUrl, portraitStripBg, isHydratingPortrait, onAvatarModelError]);
 
   // Update portrait landmarks smoothly without rebuilding textures
   useEffect(() => {
@@ -707,13 +807,17 @@ export const ThreeHumanAvatarStage: React.FC<ThreeHumanAvatarStageProps> = ({
   }, [avatarMode, customAvatarFiles, onAvatarModelLoaded, onAvatarModelError]);
 
   const emotionLabel =
-    emotionTag === 'SMILE'
-      ? 'Smiling'
-      : emotionTag === 'EMPATHETIC'
-        ? 'Empathetic'
-        : emotionTag === 'SURPRISED'
-          ? 'Attentive / Surprised'
-          : 'Neutral';
+    emotionTag === 'LAUGH'
+      ? 'Laughing'
+      : emotionTag === 'WARM_NOD'
+        ? 'Warm Nod'
+        : emotionTag === 'SMILE'
+          ? 'Smiling'
+          : emotionTag === 'EMPATHETIC'
+            ? 'Empathetic'
+            : emotionTag === 'SURPRISED'
+              ? 'Attentive / Surprised'
+              : 'Neutral';
 
   const stageLabel =
     pipelineStage === 'brain_llm'

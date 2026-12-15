@@ -12,11 +12,11 @@ export const DEFAULT_STUDIO_PORTRAIT_URL = '/assets/aistudio/image_79e10efc.png'
 
 // Exact pixel-verified landmarks for /assets/aistudio/image_79e10efc.png (740x740)
 export const STUDIO_PORTRAIT_LANDMARKS: PortraitLandmarks = {
-  leftEye: { x: 0.41, y: 0.328 },
-  rightEye: { x: 0.574, y: 0.329 },
-  mouth: { x: 0.488, y: 0.449 },
+  leftEye: { x: 0.412, y: 0.328 },
+  rightEye: { x: 0.575, y: 0.328 },
+  mouth: { x: 0.496, y: 0.452 },
   mouthWidth: 0.142,
-  eyeRadius: 0.048,
+  eyeRadius: 0.044,
 };
 
 // Standard centered bust-shot defaults (Imagen / Nano Banana front-facing portrait)
@@ -174,24 +174,24 @@ function createEyelidTexture(skinColor: { r: number; g: number; b: number }): TH
   const ctx = canvas.getContext('2d');
   if (ctx) {
     ctx.clearRect(0, 0, 128, 96);
-    // Feathered curved upper eyelid matching sampled portrait skin tone
-    const grad = ctx.createRadialGradient(64, 42, 10, 64, 48, 58);
-    grad.addColorStop(0, `rgba(${skinColor.r}, ${skinColor.g}, ${skinColor.b}, 0.98)`);
-    grad.addColorStop(0.68, `rgba(${skinColor.r}, ${skinColor.g}, ${skinColor.b}, 0.92)`);
+    // Feathered curved eyelid centered directly over the iris/sclera
+    const grad = ctx.createRadialGradient(64, 48, 14, 64, 48, 56);
+    grad.addColorStop(0, `rgba(${skinColor.r}, ${skinColor.g}, ${skinColor.b}, 1)`);
+    grad.addColorStop(0.68, `rgba(${skinColor.r}, ${skinColor.g}, ${skinColor.b}, 0.94)`);
     grad.addColorStop(1, `rgba(${skinColor.r}, ${skinColor.g}, ${skinColor.b}, 0)`);
 
     ctx.fillStyle = grad;
     ctx.beginPath();
-    ctx.ellipse(64, 48, 56, 40, 0, 0, Math.PI * 2);
+    ctx.ellipse(64, 48, 54, 34, 0, 0, Math.PI * 2);
     ctx.fill();
 
-    // Subtle dark lash crease along lower edge when closed
-    ctx.strokeStyle = 'rgba(28, 18, 16, 0.72)';
-    ctx.lineWidth = 4;
+    // Soft closed lash curve across the lower eye crease
+    ctx.strokeStyle = 'rgba(28, 18, 16, 0.78)';
+    ctx.lineWidth = 3.5;
     ctx.lineCap = 'round';
     ctx.beginPath();
-    ctx.moveTo(22, 62);
-    ctx.quadraticCurveTo(64, 72, 106, 62);
+    ctx.moveTo(22, 54);
+    ctx.quadraticCurveTo(64, 66, 106, 54);
     ctx.stroke();
   }
   const tex = new THREE.CanvasTexture(canvas);
@@ -274,7 +274,9 @@ export async function buildPortraitRig(
 ): Promise<PortraitRig> {
   const img = await new Promise<HTMLImageElement>((resolve, reject) => {
     const el = new Image();
-    el.crossOrigin = 'anonymous';
+    if (/^https?:\/\//i.test(imageSrc) && !imageSrc.startsWith(window.location.origin)) {
+      el.crossOrigin = 'anonymous';
+    }
     el.onload = () => resolve(el);
     el.onerror = () => reject(new Error('Could not load portrait image.'));
     el.src = imageSrc;
@@ -294,41 +296,74 @@ export async function buildPortraitRig(
 
   if (options.removeCheckerboard) {
     stripCheckerboardBackground(ctx, cw, ch);
+  } else {
+    // Subtle 2.5% outer edge feather so real photos blend cleanly without losing facial/shoulder detail
+    const imgData = ctx.getImageData(0, 0, cw, ch);
+    const d = imgData.data;
+    const featherX = Math.max(4, Math.round(cw * 0.025));
+    const featherY = Math.max(4, Math.round(ch * 0.02));
+    for (let y = 0; y < ch; y++) {
+      const topFade = y < featherY ? y / featherY : 1;
+      for (let x = 0; x < cw; x++) {
+        const leftFade = x < featherX ? x / featherX : 1;
+        const rightFade = x > cw - 1 - featherX ? (cw - 1 - x) / featherX : 1;
+        const alphaScale = Math.min(leftFade, rightFade, topFade);
+        if (alphaScale < 1) {
+          const idx = (y * cw + x) * 4 + 3;
+          d[idx] = Math.round(d[idx] * alphaScale * alphaScale);
+        }
+      }
+    }
+    ctx.putImageData(imgData, 0, 0);
   }
 
   let currentLandmarks: PortraitLandmarks = { ...options.landmarks };
 
-  // Sample skin & lip tones directly from the portrait for seamless blending
-  const leftSkin = sampleAverageRgb(
-    ctx,
-    currentLandmarks.leftEye.x,
-    currentLandmarks.leftEye.y - currentLandmarks.eyeRadius * 1.15,
-    cw,
-    ch
-  );
-  const rightSkin = sampleAverageRgb(
-    ctx,
-    currentLandmarks.rightEye.x,
-    currentLandmarks.rightEye.y - currentLandmarks.eyeRadius * 1.15,
-    cw,
-    ch
-  );
-  const lipRgb = sampleAverageRgb(
-    ctx,
-    currentLandmarks.mouth.x,
-    currentLandmarks.mouth.y + 0.018,
-    cw,
-    ch
-  );
+  const sampleSkinAndLipTones = (lm: PortraitLandmarks) => {
+    // Sample warm under-eye cheek + bridge of nose so eyelids match true facial skin tone
+    const bridgeX = (lm.leftEye.x + lm.rightEye.x) * 0.5;
+    const bridgeY = (lm.leftEye.y + lm.rightEye.y) * 0.5 + 0.02;
+    const bridgeSkin = sampleAverageRgb(ctx, bridgeX, bridgeY, cw, ch, 4);
+    const underLeft = sampleAverageRgb(
+      ctx,
+      lm.leftEye.x,
+      lm.leftEye.y + lm.eyeRadius * 0.95,
+      cw,
+      ch,
+      4
+    );
+    const underRight = sampleAverageRgb(
+      ctx,
+      lm.rightEye.x,
+      lm.rightEye.y + lm.eyeRadius * 0.95,
+      cw,
+      ch,
+      4
+    );
+    const leftSkin = {
+      r: Math.round((underLeft.r * 0.65 + bridgeSkin.r * 0.35) * 0.96),
+      g: Math.round((underLeft.g * 0.65 + bridgeSkin.g * 0.35) * 0.95),
+      b: Math.round((underLeft.b * 0.65 + bridgeSkin.b * 0.35) * 0.94),
+    };
+    const rightSkin = {
+      r: Math.round((underRight.r * 0.65 + bridgeSkin.r * 0.35) * 0.96),
+      g: Math.round((underRight.g * 0.65 + bridgeSkin.g * 0.35) * 0.95),
+      b: Math.round((underRight.b * 0.65 + bridgeSkin.b * 0.35) * 0.94),
+    };
+    const lipRgb = sampleAverageRgb(ctx, lm.mouth.x, lm.mouth.y + 0.015, cw, ch, 3);
+    return { leftSkin, rightSkin, lipRgb };
+  };
+
+  const initialTones = sampleSkinAndLipTones(currentLandmarks);
 
   const maxAniso = Math.min(8, renderer.capabilities.getMaxAnisotropy() || 1);
   const portraitTex = new THREE.CanvasTexture(canvas);
   portraitTex.colorSpace = THREE.SRGBColorSpace;
   portraitTex.anisotropy = maxAniso;
 
-  const leftLidTex = createEyelidTexture(leftSkin);
-  const rightLidTex = createEyelidTexture(rightSkin);
-  const mouthOverlayTex = createMouthOverlayTexture(lipRgb);
+  let leftLidTex = createEyelidTexture(initialTones.leftSkin);
+  let rightLidTex = createEyelidTexture(initialTones.rightSkin);
+  let mouthOverlayTex = createMouthOverlayTexture(initialTones.lipRgb);
   const catchlightTex = createCatchlightTexture();
 
   // Compute aspect-correct portrait plane dimensions
@@ -379,8 +414,9 @@ export async function buildPortraitRig(
     map: portraitTex,
     transparent: true,
     alphaTest: 0.04,
-    roughness: 0.62,
-    metalness: 0.02,
+    roughness: 0.88,
+    metalness: 0.0,
+    envMapIntensity: 0.22,
   });
 
   const rootGroup = new THREE.Group();
@@ -450,8 +486,8 @@ export async function buildPortraitRig(
   headPivot.add(mouthMesh);
 
   const syncAccessoryPositions = () => {
-    const eyeW = currentLandmarks.eyeRadius * 2.15 * planeWidth;
-    const eyeH = currentLandmarks.eyeRadius * 1.45 * planeHeight;
+    const eyeW = currentLandmarks.eyeRadius * 1.95 * planeWidth;
+    const eyeH = currentLandmarks.eyeRadius * 1.18 * planeHeight;
 
     const lp = landmarkToLocal(currentLandmarks.leftEye.x, currentLandmarks.leftEye.y, 0.018);
     leftLid.position.set(lp.x, lp.y + eyeH * 0.25, lp.z);
@@ -461,8 +497,8 @@ export async function buildPortraitRig(
     rightLid.position.set(rp.x, rp.y + eyeH * 0.25, rp.z);
     rightLid.scale.set(eyeW, eyeH, 1);
 
-    leftCatch.position.set(lp.x + 0.014, lp.y + 0.014, lp.z + 0.004);
-    rightCatch.position.set(rp.x + 0.014, rp.y + 0.014, rp.z + 0.004);
+    leftCatch.position.set(lp.x + 0.012, lp.y + 0.01, lp.z + 0.004);
+    rightCatch.position.set(rp.x + 0.012, rp.y + 0.01, rp.z + 0.004);
 
     const mp = landmarkToLocal(currentLandmarks.mouth.x, currentLandmarks.mouth.y, 0.016);
     const mw = currentLandmarks.mouthWidth * planeWidth;
@@ -474,6 +510,32 @@ export async function buildPortraitRig(
 
   const setLandmarks = (landmarks: PortraitLandmarks) => {
     currentLandmarks = { ...landmarks };
+    for (let i = 0; i < vertexCount; i++) {
+      const u = uvAttr.getX(i);
+      const imgY = 1 - uvAttr.getY(i);
+      const z = computeDepthRelief(u, imgY, currentLandmarks);
+      basePositions[i * 3 + 2] = z;
+    }
+    const nextTones = sampleSkinAndLipTones(currentLandmarks);
+    const nextLeftTex = createEyelidTexture(nextTones.leftSkin);
+    const nextRightTex = createEyelidTexture(nextTones.rightSkin);
+    const nextMouthTex = createMouthOverlayTexture(nextTones.lipRgb);
+
+    leftLidMat.map = nextLeftTex;
+    leftLidMat.needsUpdate = true;
+    leftLidTex.dispose();
+    leftLidTex = nextLeftTex;
+
+    rightLidMat.map = nextRightTex;
+    rightLidMat.needsUpdate = true;
+    rightLidTex.dispose();
+    rightLidTex = nextRightTex;
+
+    mouthMat.map = nextMouthTex;
+    mouthMat.needsUpdate = true;
+    mouthOverlayTex.dispose();
+    mouthOverlayTex = nextMouthTex;
+
     syncAccessoryPositions();
   };
 
@@ -490,37 +552,39 @@ export async function buildPortraitRig(
     browHeight,
     elapsed,
   }) => {
-    // Organic breathing & subtle 3D head parallax rotation
-    headPivot.position.y = Math.sin(elapsed * 1.35) * 0.012;
+    // Organic breathing, gentle happy bounce when laughing/smiling, & subtle 3D head parallax rotation
+    const happyBounce = smile > 1.02 ? Math.abs(Math.sin(elapsed * 9.5)) * 0.011 : 0;
+    headPivot.position.y = Math.sin(elapsed * 1.35) * 0.012 + happyBounce;
     headPivot.rotation.set(headX * 0.42, headY * 0.52, headZ * 0.48);
 
-    // Smooth eyelid descent & opacity during blink
-    const eyeH = currentLandmarks.eyeRadius * 1.5 * planeHeight;
-    const eyeW = currentLandmarks.eyeRadius * 2.15 * planeWidth;
+    // Smooth eyelid descent directly over the iris (never above the eye onto the forehead)
+    const eyeH = currentLandmarks.eyeRadius * 1.18 * planeHeight;
+    const eyeW = currentLandmarks.eyeRadius * 1.95 * planeWidth;
     const lp = landmarkToLocal(currentLandmarks.leftEye.x, currentLandmarks.leftEye.y, 0.018);
     const rp = landmarkToLocal(currentLandmarks.rightEye.x, currentLandmarks.rightEye.y, 0.018);
 
     const blinkVis = Math.max(0, Math.min(1, blinkAmount));
-    leftLidMat.opacity = blinkVis * 0.96;
-    rightLidMat.opacity = blinkVis * 0.96;
-    const lidScaleY = eyeH * (0.25 + blinkVis * 0.92);
-    const lidShiftY = eyeH * 0.36 * (1 - blinkVis);
+    leftLidMat.opacity = blinkVis < 0.04 ? 0 : Math.min(1, blinkVis * 1.15);
+    rightLidMat.opacity = blinkVis < 0.04 ? 0 : Math.min(1, blinkVis * 1.15);
+    const lidScaleY = eyeH * (0.06 + blinkVis * 1.02);
+    // Upper edge stays at upper lashline (eyeCenter + eyeH*0.42), expanding downward over the iris
+    const lidCenterOffset = eyeH * 0.42 - lidScaleY * 0.45;
     leftLid.scale.set(eyeW, lidScaleY, 1);
     rightLid.scale.set(eyeW, lidScaleY, 1);
-    leftLid.position.set(lp.x, lp.y + lidShiftY, lp.z);
-    rightLid.position.set(rp.x, rp.y + lidShiftY, rp.z);
+    leftLid.position.set(lp.x, lp.y + lidCenterOffset, lp.z);
+    rightLid.position.set(rp.x, rp.y + lidCenterOffset, rp.z);
 
     // Eye catchlights follow pointer gaze & fade out when blinking
-    catchMat.opacity = (1 - blinkVis) * 0.55;
-    leftCatch.position.set(lp.x + 0.012 + eyeX * 0.016, lp.y + 0.012 + eyeY * 0.012, lp.z + 0.005);
-    rightCatch.position.set(rp.x + 0.012 + eyeX * 0.016, rp.y + 0.012 + eyeY * 0.012, rp.z + 0.005);
+    catchMat.opacity = (1 - blinkVis) * 0.48;
+    leftCatch.position.set(lp.x + 0.01 + eyeX * 0.014, lp.y + 0.008 + eyeY * 0.01, lp.z + 0.005);
+    rightCatch.position.set(rp.x + 0.01 + eyeX * 0.014, rp.y + 0.008 + eyeY * 0.01, rp.z + 0.005);
 
     // Real-time vertex jaw, cheek & brow micro-deformation on the portrait mesh
     const mx = currentLandmarks.mouth.x;
     const my = currentLandmarks.mouth.y;
     const mHalfW = currentLandmarks.mouthWidth * 0.72;
     const jawDelta = jawOpen * 0.068;
-    const smileDelta = (smile - 0.3) * 0.018;
+    const smileDelta = (smile - 0.3) * 0.022;
     const browDelta = browHeight * 0.32;
 
     for (let i = 0; i < vertexCount; i++) {
@@ -542,13 +606,13 @@ export async function buildPortraitRig(
         dz -= jawDelta * 0.18 * w;
       }
 
-      // Gentle cheek & mouth-corner lift for [SMILE] / soften for [EMPATHETIC]
-      if (Math.abs(smileDelta) > 0.001 && imgY >= my - 0.07 && imgY <= my + 0.05) {
+      // Gentle cheek & mouth-corner lift for [SMILE]/[LAUGH] / soften for [EMPATHETIC]
+      if (Math.abs(smileDelta) > 0.001 && imgY >= my - 0.075 && imgY <= my + 0.055) {
         const cornerDist = Math.min(
-          ((u - (mx - mHalfW * 0.9)) / 0.06) ** 2,
-          ((u - (mx + mHalfW * 0.9)) / 0.06) ** 2
+          ((u - (mx - mHalfW * 0.9)) / 0.065) ** 2,
+          ((u - (mx + mHalfW * 0.9)) / 0.065) ** 2
         );
-        const cyDist = ((imgY - my) / 0.05) ** 2;
+        const cyDist = ((imgY - my) / 0.055) ** 2;
         const sw = Math.exp(-(cornerDist + cyDist));
         dy += smileDelta * sw;
       }

@@ -12,6 +12,7 @@ export interface GeminiLiveSessionConfig {
     amenities: string;
   }>;
   voiceName?: string;
+  voiceGender?: 'female' | 'male';
 }
 
 export interface GeminiLiveCallbacks {
@@ -19,6 +20,7 @@ export interface GeminiLiveCallbacks {
   onAudioLevel: (jawOpen01: number, isSpeaking: boolean) => void;
   onInputTranscript: (text: string) => void;
   onOutputTranscript: (text: string) => void;
+  onExpression?: (emotion: string, intensity: number) => void;
   onTurnComplete: (fullOutputText: string) => void;
   onError: (message: string) => void;
   onClose: () => void;
@@ -142,6 +144,8 @@ export class GeminiLiveClient {
           type?: string;
           audio?: string;
           text?: string;
+          emotion?: string;
+          intensity?: number;
           error?: string;
         };
         if (msg.type === 'ready') {
@@ -153,6 +157,11 @@ export class GeminiLiveClient {
         } else if (msg.type === 'outputTranscript' && msg.text) {
           this.outputBufferText += msg.text;
           this.callbacks.onOutputTranscript(this.outputBufferText);
+        } else if (msg.type === 'expression' && msg.emotion) {
+          this.callbacks.onExpression?.(
+            msg.emotion,
+            typeof msg.intensity === 'number' ? msg.intensity : 0.85
+          );
         } else if (msg.type === 'interrupted') {
           this.clearPlaybackQueue();
         } else if (msg.type === 'turnComplete') {

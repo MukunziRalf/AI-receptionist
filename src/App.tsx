@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   PERSONALITY_PRESETS,
+  PREBUILT_VOICES,
   SUPPORTED_LANGUAGES,
   type AvatarMode,
   type CompanionMessage,
@@ -16,6 +17,7 @@ import {
   type ServoFrame,
   type TrainedVoiceCommand,
   type UserEmotion,
+  type VoiceGender,
   type VoiceOutputEngine,
 } from './types/companion';
 import {
@@ -53,6 +55,7 @@ import {
   type RetrievedChunk,
 } from './utils/ragKnowledgeBase';
 import {
+  mapSetExpressionToTag,
   parseAndStripEmotionTag,
   sampleVisemeAtProgress,
   textToVisemeTimeline,
@@ -72,6 +75,11 @@ import {
   STANDARD_PORTRAIT_LANDMARKS,
   type PortraitLandmarks,
 } from './utils/portraitAnimator';
+import {
+  clearCustomPortrait,
+  loadCustomPortrait,
+  saveCustomPortrait,
+} from './utils/portraitStorage';
 
 const STORAGE_KEYS = {
   personality: 'lumen_companion_personality_v1',
@@ -188,12 +196,16 @@ export default function App() {
     targetLanguage: string;
     processingMode: ProcessingMode;
     voiceEngine: VoiceOutputEngine;
+    voiceGender?: VoiceGender;
+    voiceName?: string;
     autoSpeak: boolean;
     ragEnabled?: boolean;
   }>(STORAGE_KEYS.settings, {
     targetLanguage: 'auto',
     processingMode: 'hybrid',
-    voiceEngine: 'local',
+    voiceEngine: 'cloud',
+    voiceGender: 'female',
+    voiceName: 'Kore',
     autoSpeak: true,
     ragEnabled: true,
   });
@@ -201,6 +213,8 @@ export default function App() {
   const [targetLanguage, setTargetLanguage] = useState<string>(savedSettings.targetLanguage);
   const [processingMode, setProcessingMode] = useState<ProcessingMode>(savedSettings.processingMode);
   const [voiceEngine, setVoiceEngine] = useState<VoiceOutputEngine>(savedSettings.voiceEngine);
+  const [voiceGender, setVoiceGender] = useState<VoiceGender>(savedSettings.voiceGender || 'female');
+  const [voiceName, setVoiceName] = useState<string>(savedSettings.voiceName || 'Kore');
   const [autoSpeak, setAutoSpeak] = useState<boolean>(savedSettings.autoSpeak);
   const [ragEnabled, setRagEnabled] = useState<boolean>(savedSettings.ragEnabled ?? true);
 
@@ -232,6 +246,7 @@ export default function App() {
 
   const [expression, setExpression] = useState<RobotExpression>('happy');
   const [emotionTag, setEmotionTag] = useState<ReceptionistEmotionTag>('SMILE');
+  const [expressionIntensity, setExpressionIntensity] = useState<number>(0.85);
   const [visemeTimeline, setVisemeTimeline] = useState<VisemeCode[]>(['REST']);
   const [speechDurationMs, setSpeechDurationMs] = useState<number>(2200);
   const [speechStartedAt, setSpeechStartedAt] = useState<number>(0);
@@ -302,6 +317,10 @@ export default function App() {
   const [portraitStripBg, setPortraitStripBg] = useState<boolean>(
     savedPortrait.portraitStripBg ?? true
   );
+  const [isHydratingPortrait, setIsHydratingPortrait] = useState<boolean>(() =>
+    Boolean(savedPortrait.avatarMode === 'custom_portrait' && !savedPortrait.portraitImageUrl)
+  );
+  const [isDetectingPortrait, setIsDetectingPortrait] = useState<boolean>(false);
   const [liveAudioJawOpen, setLiveAudioJawOpen] = useState<number>(0);
 
   const [customAvatarFiles, setCustomAvatarFiles] = useState<File[] | null>(null);
@@ -356,11 +375,13 @@ export default function App() {
         targetLanguage,
         processingMode,
         voiceEngine,
+        voiceGender,
+        voiceName,
         autoSpeak,
         ragEnabled,
       })
     );
-  }, [targetLanguage, processingMode, voiceEngine, autoSpeak, ragEnabled]);
+  }, [targetLanguage, processingMode, voiceEngine, voiceGender, voiceName, autoSpeak, ragEnabled]);
 
   useEffect(() => {
     localStorage.setItem(STORAGE_KEYS.business, JSON.stringify(businessProfile));
@@ -377,22 +398,43 @@ export default function App() {
     );
   }, [staffPinEnabled, staffPinCode]);
 
+  // Hydrate uploaded portrait from IndexedDB on startup so custom avatars survive reloads
+  useEffect(() => {
+    let active = true;
+    loadCustomPortrait()
+      .then((stored) => {
+        if (!active) return;
+        if (stored && !portraitImageUrl) {
+          setPortraitImageUrl(stored);
+        }
+      })
+      .finally(() => {
+        if (active) setIsHydratingPortrait(false);
+      });
+    return () => {
+      active = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   useEffect(() => {
     try {
+      // Keep localStorage payload compact; full uploaded portrait lives in IndexedDB
+      const compactPreview =
+        portraitImageUrl && portraitImageUrl.startsWith('data:') && portraitImageUrl.length < 450_000
+          ? portraitImageUrl
+          : null;
       localStorage.setItem(
         STORAGE_KEYS.portrait,
         JSON.stringify({
           avatarMode: avatarMode === 'custom_glb' ? 'studio_portrait' : avatarMode,
-          portraitImageUrl:
-            portraitImageUrl && portraitImageUrl.startsWith('data:') && portraitImageUrl.length < 3_500_000
-              ? portraitImageUrl
-              : null,
+          portraitImageUrl: compactPreview,
           portraitLandmarks,
           portraitStripBg,
         })
       );
     } catch {
-      // Ignore localStorage quota overflow on large custom images
+      // IndexedDB still preserves the portrait even when localStorage is full
     }
   }, [avatarMode, portraitImageUrl, portraitLandmarks, portraitStripBg]);
 
@@ -462,7 +504,15 @@ export default function App() {
           speechDurationMs > 0 ? (elapsedSpeech % speechDurationMs) / speechDurationMs : 0;
         const viseme = sampleVisemeAtProgress(visemeTimeline, progress01, isSpeaking);
         const blink = (phase % 14) > 13.6 ? 0.95 : 0;
-        setArkitTelemetry(visemeAndEmotionToArkit(viseme, emotionTag, isSpeaking, blink));
+        setArkitTelemetry(
+          visemeAndEmotionToArkit(
+            viseme,
+            emotionTag,
+            isSpeaking,
+            blink,
+            expressionIntensity
+          )
+        );
       }
     }, 40);
     return () => window.clearInterval(interval);
@@ -476,6 +526,7 @@ export default function App() {
     speechDurationMs,
     visemeTimeline,
     emotionTag,
+    expressionIntensity,
   ]);
 
   // Clean up Python Audio2Face WebSocket on unmount
@@ -522,7 +573,8 @@ export default function App() {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
               text: cleanText,
-              style: `Speak in ${langMeta.name} with warmth ${personality.warmth}/100 as a poised hotel receptionist`,
+              voiceName,
+              style: `Speak in ${langMeta.name} as a poised ${voiceGender} hotel receptionist with warmth ${personality.warmth}/100`,
             }),
           });
           if (!res.ok) throw new Error('Cloud TTS unavailable');
@@ -567,13 +619,16 @@ export default function App() {
           setIsSpeaking(true);
           setPipelineStage('output_servo');
         },
-        finishSpeaking
+        finishSpeaking,
+        voiceGender
       );
     },
     [
       autoSpeak,
       processingMode,
       voiceEngine,
+      voiceGender,
+      voiceName,
       targetLanguage,
       personality.warmth,
       personality.expressiveness,
@@ -837,6 +892,7 @@ export default function App() {
             body: JSON.stringify({
               message: text,
               targetLanguage,
+              voiceGender,
               personality,
               currentLocalEmotion: {
                 emotion: localEmo.emotion,
@@ -955,10 +1011,15 @@ export default function App() {
 
           const resolvedTag = (data.emotionTag as ReceptionistEmotionTag) || parsedReply.tag;
           setEmotionTag(
-            ['SMILE', 'EMPATHETIC', 'SURPRISED', 'NEUTRAL'].includes(resolvedTag)
+            ['SMILE', 'WARM_NOD', 'LAUGH', 'EMPATHETIC', 'SURPRISED', 'NEUTRAL'].includes(resolvedTag)
               ? resolvedTag
               : 'NEUTRAL'
           );
+          if (typeof data.expressionIntensity === 'number') {
+            setExpressionIntensity(Math.max(0.2, Math.min(1, data.expressionIntensity)));
+          } else {
+            setExpressionIntensity(0.85);
+          }
 
           const nextExpression = (data.robotExpression as RobotExpression) || 'happy';
           const nextMovement = (data.movementCue as MovementCue) || 'nod';
@@ -997,6 +1058,7 @@ export default function App() {
       targetLanguage,
       processingMode,
       voiceEngine,
+      voiceGender,
       personality,
       messages,
       ragEnabled,
@@ -1123,14 +1185,29 @@ export default function App() {
                   processingSource: 'cloud_gemini',
                 },
               ]);
-              setEmotionTag('SMILE');
-              setExpression('happy');
-              triggerMovement('nod');
             } else {
               const targetId = liveReplyIdRef.current;
               setMessages((prev) =>
                 prev.map((m) => (m.id === targetId ? { ...m, text: fullText } : m))
               );
+            }
+          },
+          onExpression: (emotion, intensity) => {
+            const tag = mapSetExpressionToTag(emotion);
+            setEmotionTag(tag);
+            setExpressionIntensity(intensity);
+            const norm = emotion.trim().toLowerCase();
+            if (norm === 'laugh' || norm === 'smile' || norm === 'warm_nod') {
+              setExpression('happy');
+              triggerMovement('nod');
+            } else if (norm === 'empathetic') {
+              setExpression('empathetic');
+              triggerMovement('tilt_left');
+            } else if (norm === 'surprised') {
+              setExpression('curious');
+              triggerMovement('lean_in');
+            } else {
+              setExpression('neutral');
             }
           },
           onTurnComplete: (completedText) => {
@@ -1165,7 +1242,8 @@ export default function App() {
           targetLanguage,
           hotelGuide: businessProfile.rawDocument,
           rooms: activeHotelRooms,
-          voiceName: 'Kore',
+          voiceName,
+          voiceGender,
         });
       } catch {
         setErrorBanner('Microphone access or live voice connection failed.');
@@ -1236,6 +1314,8 @@ export default function App() {
     targetLanguage,
     processingMode,
     voiceEngine,
+    voiceGender,
+    voiceName,
     businessProfile.companyName,
     businessProfile.receptionistTitle,
     businessProfile.rawDocument,
@@ -1602,31 +1682,93 @@ export default function App() {
     setAvatarMode('studio_portrait');
   }, []);
 
-  const handleUploadPortraitFile = useCallback((file: File) => {
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        setPortraitImageUrl(reader.result);
+  const downscalePortraitDataUrl = useCallback(async (rawUrl: string): Promise<string> => {
+    return new Promise((resolve) => {
+      const img = new Image();
+      img.onload = () => {
+        const maxDim = 1024;
+        const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+        const w = Math.max(64, Math.round(img.width * scale));
+        const h = Math.max(64, Math.round(img.height * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve(rawUrl);
+          return;
+        }
+        ctx.drawImage(img, 0, 0, w, h);
+        // Preserve alpha channel for transparent PNGs; otherwise compact JPEG
+        const isPng = rawUrl.startsWith('data:image/png');
+        resolve(canvas.toDataURL(isPng ? 'image/png' : 'image/jpeg', 0.9));
+      };
+      img.onerror = () => resolve(rawUrl);
+      img.src = rawUrl;
+    });
+  }, []);
+
+  const detectPortraitLandmarks = useCallback(async (imageUrl: string) => {
+    if (!imageUrl) return;
+    setIsDetectingPortrait(true);
+    try {
+      const mimeMatch = imageUrl.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,/);
+      const mimeType = mimeMatch ? mimeMatch[1] : 'image/jpeg';
+      const res = await fetch('/api/portrait/detect-landmarks', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ imageBase64: imageUrl, mimeType }),
+      });
+      if (!res.ok) return;
+      const data = (await res.json()) as { landmarks?: PortraitLandmarks };
+      if (data.landmarks?.leftEye && data.landmarks?.rightEye && data.landmarks?.mouth) {
+        setPortraitLandmarks(data.landmarks);
+      }
+    } catch {
+      // Keep manual / standard landmarks if offline or detection fails
+    } finally {
+      setIsDetectingPortrait(false);
+    }
+  }, []);
+
+  const handleUploadPortraitFile = useCallback(
+    (file: File) => {
+      const reader = new FileReader();
+      reader.onload = async () => {
+        if (typeof reader.result === 'string') {
+          const compactUrl = await downscalePortraitDataUrl(reader.result);
+          setPortraitImageUrl(compactUrl);
+          setPortraitLandmarks(STANDARD_PORTRAIT_LANDMARKS);
+          setPortraitStripBg(false);
+          setAvatarMode('custom_portrait');
+          void saveCustomPortrait(compactUrl);
+          void detectPortraitLandmarks(compactUrl);
+        }
+      };
+      reader.onerror = () => {
+        const objectUrl = URL.createObjectURL(file);
+        setPortraitImageUrl(objectUrl);
         setPortraitLandmarks(STANDARD_PORTRAIT_LANDMARKS);
         setPortraitStripBg(false);
         setAvatarMode('custom_portrait');
-      }
-    };
-    reader.onerror = () => {
-      const objectUrl = URL.createObjectURL(file);
-      setPortraitImageUrl(objectUrl);
-      setPortraitLandmarks(STANDARD_PORTRAIT_LANDMARKS);
-      setPortraitStripBg(false);
-      setAvatarMode('custom_portrait');
-    };
-    reader.readAsDataURL(file);
-  }, []);
+      };
+      reader.readAsDataURL(file);
+    },
+    [downscalePortraitDataUrl, detectPortraitLandmarks]
+  );
+
+  const handleAutoDetectPortrait = useCallback(() => {
+    if (portraitImageUrl) {
+      void detectPortraitLandmarks(portraitImageUrl);
+    }
+  }, [portraitImageUrl, detectPortraitLandmarks]);
 
   const handleResetPortrait = useCallback(() => {
     setPortraitImageUrl(null);
     setPortraitLandmarks(STANDARD_PORTRAIT_LANDMARKS);
     setPortraitStripBg(true);
     setAvatarMode('studio_portrait');
+    void clearCustomPortrait();
   }, []);
 
   const handleAvatarModelLoaded = useCallback((morphTargetCount: number) => {
@@ -1710,6 +1852,35 @@ export default function App() {
     setAutoSpeak((prev) => !prev);
   }, [autoSpeak]);
 
+  const handleChangeVoiceGender = useCallback(
+    (nextGender: VoiceGender) => {
+      setVoiceGender(nextGender);
+      const currentMatches = PREBUILT_VOICES.some(
+        (v) => v.gender === nextGender && v.id.toLowerCase() === voiceName.toLowerCase()
+      );
+      if (!currentMatches) {
+        const firstMatch = PREBUILT_VOICES.find((v) => v.gender === nextGender);
+        if (firstMatch) setVoiceName(firstMatch.id);
+      }
+    },
+    [voiceName]
+  );
+
+  const handlePreviewVoice = useCallback(() => {
+    const sample = `Hello! Welcome to ${businessProfile.companyName}. I am ${personality.companionName || 'Elena'}, ready to assist you with rooms and reservations.`;
+    setEmotionTag('SMILE');
+    setExpressionIntensity(0.92);
+    setExpression('happy');
+    triggerMovement('nod');
+    void speakResponse(sample, targetLanguage === 'auto' ? 'en' : targetLanguage);
+  }, [
+    businessProfile.companyName,
+    personality.companionName,
+    targetLanguage,
+    triggerMovement,
+    speakResponse,
+  ]);
+
   const activeSamplePrompts = ragEnabled
     ? businessProfile.industry === 'hotel'
       ? [
@@ -1774,8 +1945,11 @@ export default function App() {
         portraitImageUrl={portraitImageUrl}
         portraitLandmarks={portraitLandmarks}
         portraitStripBg={portraitStripBg}
+        isHydratingPortrait={isHydratingPortrait}
+        isDetectingPortrait={isDetectingPortrait}
         onUploadPortraitFile={handleUploadPortraitFile}
         onChangePortraitLandmarks={setPortraitLandmarks}
+        onAutoDetectPortrait={handleAutoDetectPortrait}
         onTogglePortraitStripBg={setPortraitStripBg}
         onResetPortrait={handleResetPortrait}
         customAvatarFiles={customAvatarFiles}
@@ -1791,6 +1965,11 @@ export default function App() {
         onChangeProcessingMode={setProcessingMode}
         voiceEngine={voiceEngine}
         onChangeVoiceEngine={setVoiceEngine}
+        voiceGender={voiceGender}
+        onChangeVoiceGender={handleChangeVoiceGender}
+        voiceName={voiceName}
+        onChangeVoiceName={setVoiceName}
+        onPreviewVoice={handlePreviewVoice}
         speechRecognitionMode={speechRecognitionMode}
         isMicActive={isMicActive}
         onStartMic={startMicrophone}
@@ -1827,6 +2006,7 @@ export default function App() {
         autoSpeak={autoSpeak}
         onToggleAutoSpeak={handleToggleAutoSpeak}
         emotionTag={emotionTag}
+        expressionIntensity={expressionIntensity}
         isThinking={isThinking}
         isSpeaking={isSpeaking}
         visemeTimeline={visemeTimeline}
@@ -1861,6 +2041,7 @@ export default function App() {
         autoSpeak={autoSpeak}
         onToggleAutoSpeak={handleToggleAutoSpeak}
         emotionTag={emotionTag}
+        expressionIntensity={expressionIntensity}
         pipelineStage={pipelineStage}
         isMicActive={isMicActive}
         onStartMic={startMicrophone}
@@ -1876,6 +2057,7 @@ export default function App() {
         portraitImageUrl={portraitImageUrl}
         portraitLandmarks={portraitLandmarks}
         portraitStripBg={portraitStripBg}
+        isHydratingPortrait={isHydratingPortrait}
         customAvatarFiles={customAvatarFiles}
         onAvatarModelLoaded={handleAvatarModelLoaded}
         onAvatarModelError={handleAvatarModelError}

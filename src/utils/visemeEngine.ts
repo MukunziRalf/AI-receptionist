@@ -62,19 +62,47 @@ export function sampleVisemeAtProgress(
   return { code, ...VISEME_SHAPES[code] };
 }
 
-export type ReceptionistEmotionTag = 'SMILE' | 'EMPATHETIC' | 'SURPRISED' | 'NEUTRAL';
+export type ReceptionistEmotionTag =
+  | 'SMILE'
+  | 'WARM_NOD'
+  | 'LAUGH'
+  | 'EMPATHETIC'
+  | 'SURPRISED'
+  | 'NEUTRAL';
+
+export type AvatarExpressionEmotion =
+  | 'smile'
+  | 'warm_nod'
+  | 'laugh'
+  | 'empathetic'
+  | 'surprised'
+  | 'neutral';
+
+export function mapSetExpressionToTag(emotion: string): ReceptionistEmotionTag {
+  const norm = emotion.trim().toLowerCase();
+  if (norm === 'laugh' || norm === 'chuckle') return 'LAUGH';
+  if (norm === 'warm_nod' || norm === 'nod') return 'WARM_NOD';
+  if (norm === 'smile' || norm === 'happy' || norm === 'warm') return 'SMILE';
+  if (norm === 'empathetic' || norm === 'apologetic' || norm === 'concerned') return 'EMPATHETIC';
+  if (norm === 'surprised' || norm === 'curious') return 'SURPRISED';
+  return 'NEUTRAL';
+}
 
 export function parseAndStripEmotionTag(rawText: string): {
   tag: ReceptionistEmotionTag;
   cleanText: string;
 } {
-  const match = rawText.trim().match(/^\[(SMILE|EMPATHETIC|SURPRISED|NEUTRAL|HAPPY|APOLOGETIC|THINKING)\]\s*/i);
+  const match = rawText
+    .trim()
+    .match(/^\[(SMILE|WARM_NOD|LAUGH|EMPATHETIC|SURPRISED|NEUTRAL|HAPPY|APOLOGETIC|THINKING)\]\s*/i);
   if (!match) {
     return { tag: 'NEUTRAL', cleanText: rawText.trim() };
   }
   const token = match[1].toUpperCase();
   let tag: ReceptionistEmotionTag = 'NEUTRAL';
   if (token === 'SMILE' || token === 'HAPPY') tag = 'SMILE';
+  else if (token === 'WARM_NOD') tag = 'WARM_NOD';
+  else if (token === 'LAUGH') tag = 'LAUGH';
   else if (token === 'EMPATHETIC' || token === 'APOLOGETIC') tag = 'EMPATHETIC';
   else if (token === 'SURPRISED' || token === 'THINKING') tag = 'SURPRISED';
 

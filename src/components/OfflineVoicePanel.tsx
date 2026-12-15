@@ -1,9 +1,12 @@
-import React, { useState } from 'react';
-import { Download, Lock, Mic, ShieldCheck, Trash2, Volume2 } from 'lucide-react';
-import type {
-  ProcessingMode,
-  TrainedVoiceCommand,
-  VoiceOutputEngine,
+import React, { useEffect, useState } from 'react';
+import { Download, Lock, Mic, ShieldCheck, Trash2, UserCheck, Volume2 } from 'lucide-react';
+import {
+  PREBUILT_VOICES,
+  type PrebuiltVoiceOption,
+  type ProcessingMode,
+  type TrainedVoiceCommand,
+  type VoiceGender,
+  type VoiceOutputEngine,
 } from '../types/companion';
 
 interface OfflineVoicePanelProps {
@@ -11,6 +14,11 @@ interface OfflineVoicePanelProps {
   onChangeProcessingMode: (mode: ProcessingMode) => void;
   voiceEngine: VoiceOutputEngine;
   onChangeVoiceEngine: (engine: VoiceOutputEngine) => void;
+  voiceGender: VoiceGender;
+  onChangeVoiceGender: (gender: VoiceGender) => void;
+  voiceName: string;
+  onChangeVoiceName: (name: string) => void;
+  onPreviewVoice?: () => void;
   speechRecognitionMode: 'on_device' | 'browser_speech' | 'acoustic_only' | 'idle';
   isMicActive: boolean;
   onStartMic: () => Promise<void>;
@@ -43,6 +51,11 @@ export const OfflineVoicePanel: React.FC<OfflineVoicePanelProps> = ({
   onChangeProcessingMode,
   voiceEngine,
   onChangeVoiceEngine,
+  voiceGender,
+  onChangeVoiceGender,
+  voiceName,
+  onChangeVoiceName,
+  onPreviewVoice,
   speechRecognitionMode,
   isMicActive,
   onStartMic,
@@ -57,6 +70,38 @@ export const OfflineVoicePanel: React.FC<OfflineVoicePanelProps> = ({
   const [newPhrase, setNewPhrase] = useState('');
   const [newAction, setNewAction] = useState<TrainedVoiceCommand['action']>('greet');
   const [isRecordingCmd, setIsRecordingCmd] = useState(false);
+  const [extraVoices, setExtraVoices] = useState<PrebuiltVoiceOption[]>([]);
+
+  useEffect(() => {
+    let active = true;
+    fetch('/api/live/voices')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { voices?: Array<{ id: string; display_name: string; gender: string; description?: string }> } | null) => {
+        if (!active || !data?.voices) return;
+        const knownIds = new Set(PREBUILT_VOICES.map((v) => v.id.toLowerCase()));
+        const discovered: PrebuiltVoiceOption[] = data.voices
+          .filter((v) => v.id && !knownIds.has(v.id.toLowerCase()))
+          .filter((v) => v.gender === 'female' || v.gender === 'male')
+          .slice(0, 12)
+          .map((v) => ({
+            id: v.id,
+            label: v.display_name || v.id,
+            gender: v.gender as VoiceGender,
+            tone: v.description || 'Prebuilt studio voice',
+          }));
+        setExtraVoices(discovered);
+      })
+      .catch(() => {
+        // Curated prebuilt catalog remains active
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const voicesForGender = [...PREBUILT_VOICES, ...extraVoices].filter(
+    (v) => v.gender === voiceGender
+  );
 
   const handleRecordCommand = async () => {
     const phrase = newPhrase.trim() || COMMAND_ACTIONS.find((a) => a.id === newAction)?.label || 'Command';
@@ -168,6 +213,77 @@ export const OfflineVoicePanel: React.FC<OfflineVoicePanelProps> = ({
                     : 'Standby (Click Enable Voice)'}
           </span>
         </div>
+      </div>
+
+      {/* Receptionist Persona & Switchable Male / Female Prebuilt Voices */}
+      <div className="pb-4 border-b border-[#1E2636]">
+        <div className="flex items-center justify-between gap-2 mb-2">
+          <div className="flex items-center gap-2 text-xs font-medium text-slate-200">
+            <UserCheck className="w-4 h-4 text-cyan-400" />
+            <span>Receptionist Voice & Persona</span>
+          </div>
+          {onPreviewVoice && (
+            <button
+              type="button"
+              onClick={onPreviewVoice}
+              className="px-2.5 py-1 text-[11px] font-medium bg-[#111622] hover:bg-[#171E2E] border border-[#1E2636] text-cyan-300 rounded transition-colors"
+            >
+              Test Voice
+            </button>
+          )}
+        </div>
+
+        <div className="grid grid-cols-2 gap-1.5 p-1 bg-[#07090E] border border-[#1E2636] rounded-md mb-2.5">
+          <button
+            type="button"
+            onClick={() => onChangeVoiceGender('female')}
+            className={`px-3 py-1.5 text-xs font-medium rounded transition-colors ${
+              voiceGender === 'female'
+                ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40'
+                : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            Lady / Female Concierge
+          </button>
+          <button
+            type="button"
+            onClick={() => onChangeVoiceGender('male')}
+            className={`px-3 py-1.5 text-xs font-medium rounded transition-colors ${
+              voiceGender === 'male'
+                ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40'
+                : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            Male Concierge
+          </button>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+          {voicesForGender.map((v) => {
+            const active = voiceName.toLowerCase() === v.id.toLowerCase();
+            return (
+              <button
+                key={v.id}
+                type="button"
+                onClick={() => onChangeVoiceName(v.id)}
+                className={`text-left px-3 py-2 rounded border transition-colors ${
+                  active
+                    ? 'bg-cyan-500/15 border-cyan-500/50 text-slate-100'
+                    : 'bg-[#07090E] border-[#1E2636] text-slate-300 hover:border-slate-600'
+                }`}
+              >
+                <div className="text-xs font-medium flex items-center justify-between">
+                  <span>{v.label}</span>
+                  {active && <span className="text-[10px] text-cyan-300">Active</span>}
+                </div>
+                <div className="text-[11px] text-slate-400 truncate">{v.tone}</div>
+              </button>
+            );
+          })}
+        </div>
+        <p className="mt-2 text-[11px] text-slate-400 leading-relaxed">
+          Switching persona updates both the prebuilt {voiceGender} voice and receptionist style instructions, while live expression calls trigger smiles, warm nods, and laughter.
+        </p>
       </div>
 
       {/* Trainable Offline Acoustic Voice Commands */}

@@ -379,12 +379,18 @@ export function startSpeechRecognition(
   };
 }
 
+const FEMALE_VOICE_HINTS =
+  /female|woman|girl|samantha|victoria|karen|tessa|fiona|moira|zira|hazel|susan|jenny|aria|sonia|libby|ava|emma|serena|claire|allison|kate|helen|julie|catherine|natasha|monica|paulina|amelie|audrey|alice|mei|kyoko|yuna|yelda|emel|filiz|google us english|natural/i;
+const MALE_VOICE_HINTS =
+  /\bmale\b|david|daniel|mark|alex|fred|aaron|guy|george|thomas|albert|james|arthur|oliver|ryan|christopher|rishi|jorge|diego|luca|tolga|ahmet/i;
+
 export function speakLocally(
   text: string,
   locale: string,
   expressiveness: number,
   onStart: () => void,
-  onEnd: () => void
+  onEnd: () => void,
+  voiceGender: 'female' | 'male' = 'female'
 ): void {
   if (typeof window.speechSynthesis === 'undefined') {
     onStart();
@@ -398,15 +404,31 @@ export function speakLocally(
 
   const voices = window.speechSynthesis.getVoices();
   const langPrefix = locale.split('-')[0].toLowerCase();
-  const matchingVoice =
-    voices.find((v) => v.lang.toLowerCase() === locale.toLowerCase()) ||
-    voices.find((v) => v.lang.toLowerCase().startsWith(langPrefix));
-  if (matchingVoice) {
-    utterance.voice = matchingVoice;
+  const langVoices = voices.filter((v) => v.lang.toLowerCase().startsWith(langPrefix));
+  const pool = langVoices.length > 0 ? langVoices : voices;
+
+  const exactLocale = pool.filter((v) => v.lang.toLowerCase() === locale.toLowerCase());
+  const genderPool = exactLocale.length > 0 ? exactLocale : pool;
+
+  let chosenVoice =
+    voiceGender === 'female'
+      ? genderPool.find(
+          (v) => FEMALE_VOICE_HINTS.test(v.name) && !MALE_VOICE_HINTS.test(v.name)
+        ) || genderPool.find((v) => !MALE_VOICE_HINTS.test(v.name))
+      : genderPool.find(
+          (v) => MALE_VOICE_HINTS.test(v.name) && !FEMALE_VOICE_HINTS.test(v.name)
+        ) || genderPool.find((v) => !FEMALE_VOICE_HINTS.test(v.name));
+
+  if (!chosenVoice && pool.length > 0) {
+    chosenVoice = pool[0];
   }
 
-  // Expressiveness subtly adjusts pitch and rate
-  utterance.pitch = 0.95 + (expressiveness / 100) * 0.2;
+  if (chosenVoice) {
+    utterance.voice = chosenVoice;
+  }
+
+  const basePitch = voiceGender === 'female' ? 1.12 : 0.92;
+  utterance.pitch = Math.min(1.35, Math.max(0.75, basePitch + (expressiveness / 100 - 0.5) * 0.14));
   utterance.rate = 0.98;
 
   utterance.onstart = onStart;

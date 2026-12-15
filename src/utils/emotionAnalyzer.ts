@@ -16,6 +16,7 @@ const LEXICON: Record<
       'smile', 'good', 'thank', 'thanks', 'feliz', 'alegre', 'genial', 'gracias',
       'heureux', 'merci', 'super', 'glücklich', 'danke', '嬉しい', 'ありがとう',
       '开心', '谢谢', '행복', '감사', 'obrigado', 'felice', 'grazie', 'asante', 'furaha',
+      'mutlu', 'teşekkür', 'teşekkürler', 'harika', 'süper', 'memnun',
     ],
     valence: 0.78,
     arousal: 0.65,
@@ -24,7 +25,7 @@ const LEXICON: Record<
     words: [
       'excited', 'thrilled', 'wow', 'incredible', 'cannot wait', "can't wait", 'hype',
       'epic', 'yay', 'emocionado', 'increíble', 'incroyable', 'begeistert', 'すごい',
-      '太棒了', '대박', 'uau', 'incredibile',
+      '太棒了', '대박', 'uau', 'incredibile', 'heyecanlı', 'muhteşem',
     ],
     valence: 0.82,
     arousal: 0.9,
@@ -34,6 +35,7 @@ const LEXICON: Record<
       'why', 'how', 'what', 'when', 'where', 'explain', 'wonder', 'curious', 'tell me',
       'qué', 'cómo', 'por qué', 'pourquoi', 'comment', 'warum', 'wie', 'なぜ', 'どうして',
       '为什么', '怎么', '왜', '어떻게', 'porque', 'como', 'perché', 'kwa nini', 'vipi',
+      'neden', 'nasıl', 'ne zaman', 'nerede', 'merak',
     ],
     valence: 0.35,
     arousal: 0.58,
@@ -42,7 +44,7 @@ const LEXICON: Record<
     words: [
       'calm', 'peaceful', 'relaxed', 'quiet', 'breathe', 'chill', 'serene', 'okay',
       'fine', 'tranquilo', 'calma', 'calme', 'ruhig', '落ち着く', '平静', '차분',
-      'calmo', 'shanti', 'tulivu',
+      'calmo', 'shanti', 'tulivu', 'sakin', 'rahat', 'huzurlu',
     ],
     valence: 0.45,
     arousal: 0.22,
@@ -52,6 +54,7 @@ const LEXICON: Record<
       'stressed', 'anxious', 'overwhelmed', 'nervous', 'worried', 'busy', 'pressure',
       'panic', 'tired', 'exhausted', 'estresado', 'ansioso', 'nervioso', 'stressé',
       'inquiet', 'gestresst', 'nervös', '不安', '疲れた', '紧张', '压力', '불안', '피곤',
+      'stresli', 'yorgun', 'endişeli', 'gergin',
     ],
     valence: -0.55,
     arousal: 0.8,
@@ -60,7 +63,7 @@ const LEXICON: Record<
     words: [
       'sad', 'down', 'lonely', 'hurt', 'cry', 'depressed', 'miss', 'blue', 'sorry',
       'unhappy', 'triste', 'solo', 'traurig', '悲しい', '寂しい', '难过', '슬퍼',
-      'tristeza', 'huzuni',
+      'tristeza', 'huzuni', 'üzgün', 'yalnız', 'kırgın',
     ],
     valence: -0.72,
     arousal: 0.28,
@@ -69,13 +72,13 @@ const LEXICON: Record<
     words: [
       'angry', 'mad', 'annoyed', 'frustrated', 'hate', 'broken', 'stupid', 'ugh',
       'annoying', 'enojado', 'frustrado', 'fâché', 'wütend', 'むかつく', '生气',
-      '화나', 'irritado', 'arrabbiato',
+      '화나', 'irritado', 'arrabbiato', 'kızgın', 'sinirli', 'bıktım',
     ],
     valence: -0.68,
     arousal: 0.85,
   },
   neutral: {
-    words: ['hello', 'hi', 'hey', 'hola', 'bonjour', 'hallo', 'こんにちは', '你好', '안녕'],
+    words: ['hello', 'hi', 'hey', 'hola', 'bonjour', 'hallo', 'こんにちは', '你好', '안녕', 'merhaba', 'selam'],
     valence: 0.12,
     arousal: 0.4,
   },
@@ -92,13 +95,19 @@ export function detectLanguageHeuristic(text: string): string {
   if (/[\u0900-\u097F]/.test(clean)) return 'hi';
 
   const lower = ` ${clean.toLowerCase()} `;
+  if (
+    /[ğüşöçıİĞÜŞÖÇ]/.test(clean) ||
+    /\b(merhaba|selam|teşekkürler|teşekkür|nasılsınız|nasıl|günaydın|iyi günler|lütfen|rezervasyon|oda|fiyat)\b/.test(lower)
+  ) {
+    return 'tr';
+  }
   if (/[ñ¿¡]/.test(lower) || /\b(hola|gracias|por qué|cómo|estoy|buenos días)\b/.test(lower)) {
     return 'es';
   }
   if (/[çœ]/.test(lower) || /\b(bonjour|merci|pourquoi|comment|je suis|salut)\b/.test(lower)) {
     return 'fr';
   }
-  if (/[äöüß]/.test(lower) || /\b(hallo|danke|warum|wie geht|ich bin|guten tag)\b/.test(lower)) {
+  if (/[äöü]/.test(lower) && !/[ğışç]/.test(clean) || /ß/.test(lower) || /\b(hallo|danke|warum|wie geht|ich bin|guten tag)\b/.test(lower)) {
     return 'de';
   }
   if (/\b(olá|obrigado|como você|por que|tudo bem|bom dia)\b/.test(lower)) {

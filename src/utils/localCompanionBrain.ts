@@ -122,6 +122,18 @@ const MULTILINGUAL_RESPONSES: Record<
     status: (name) => `${name} 目前处于纯本地离线模式。`,
     fallback: (name) => `${name} 已在本地处理您的请求。您可以咨询酒店信息或预订客房。`,
   },
+  tr: {
+    greet: 'Hoş geldiniz! Cihazınızda tamamen çevrimdışı ve gizli olarak dinliyorum. Bugün size nasıl yardımcı olabilirim?',
+    time: (t) => `Yerel saat şu anda ${t}.`,
+    date: (d) => `Bugün ${d}.`,
+    math: (expr, val) => `Yerel hesaplama: ${expr} = ${val}.`,
+    stressed: 'Sesinizde veya mesajınızda biraz gerginlik hissediyorum. Rahatlayın, işinizi kolaylaştırmak için nasıl yardımcı olabileceğimi söyleyin.',
+    sad: 'Yanınızdayım. Tüm görüşmelerimiz cihazınızda gizli kalır; adım adım birlikte çözelim.',
+    happy: 'Pozitif enerjiniz harika! Konaklamanızı bugün nasıl daha keyifli hale getirebilirim?',
+    joke: 'Bavul neden erken kalkmış? Çünkü uçağı kaçırmak istememiş!',
+    status: (name) => `${name} şu anda %100 yerel çevrimdışı gizlilik modunda çalışıyor. Sesiniz ve misafir bilgileriniz cihazınızda kalır.`,
+    fallback: (name) => `İsteğinizi ${name} ile yerel olarak işledim. Bana otel odaları, olanaklar veya rezervasyon hakkında sorular sorabilirsiniz.`,
+  },
 };
 
 function safeEvaluateMath(input: string): string | null {
@@ -160,7 +172,7 @@ export function generateLocalOfflineReply(
 
   const mathMatch = message.match(/(-?\d+(?:\.\d+)?)\s*([+\-*/x×÷])\s*(-?\d+(?:\.\d+)?)/);
 
-  if (/\b(hello|hi|hey|hola|bonjour|hallo|ciao|jambo)\b/.test(lower) || /[こんにちは你好]/.test(message)) {
+  if (/\b(hello|hi|hey|hola|bonjour|hallo|ciao|jambo|merhaba|selam|günaydın)\b/.test(lower) || /[こんにちは你好]/.test(message)) {
     reply = pack.greet;
     expression = 'happy';
     movement = 'nod';
@@ -169,12 +181,12 @@ export function generateLocalOfflineReply(
     reply = val ? pack.math(mathMatch[0], val) : pack.fallback(personality.companionName);
     expression = 'thoughtful';
     movement = 'tilt_left';
-  } else if (/\b(time|hora|heure|uhr|時刻|时间)\b/.test(lower) || /今何時|几点/.test(message)) {
+  } else if (/\b(time|hora|heure|uhr|時刻|时间|saat)\b/.test(lower) || /今何時|几点/.test(message)) {
     const t = new Date().toLocaleTimeString(detectedLang, { hour: '2-digit', minute: '2-digit' });
     reply = pack.time(t);
     expression = 'curious';
     movement = 'nod';
-  } else if (/\b(date|day|fecha|jour|datum|日付|日期)\b/.test(lower)) {
+  } else if (/\b(date|day|fecha|jour|datum|日付|日期|tarih|gün)\b/.test(lower)) {
     const d = new Date().toLocaleDateString(detectedLang, {
       weekday: 'long',
       month: 'long',
@@ -183,11 +195,11 @@ export function generateLocalOfflineReply(
     reply = pack.date(d);
     expression = 'calm';
     movement = 'nod';
-  } else if (/\b(joke|funny|chiste|blague|witz|笑话)\b/.test(lower) || /冗談/.test(message)) {
+  } else if (/\b(joke|funny|chiste|blague|witz|笑话|şaka|fıkra)\b/.test(lower) || /冗談/.test(message)) {
     reply = pack.joke;
     expression = 'playful';
     movement = 'bounce';
-  } else if (/\b(status|privacy|offline|local|estado|privacidad)\b/.test(lower)) {
+  } else if (/\b(status|privacy|offline|local|estado|privacidad|durum|gizlilik)\b/.test(lower)) {
     reply = pack.status(personality.companionName);
     expression = 'calm';
     movement = 'pulse';
@@ -241,11 +253,11 @@ export function generateLocalRagReply(
   const lower = message.toLowerCase();
 
   // Check if user wants to book a room offline
-  const isBookingIntent = /\b(book|reserve|reservation|stay|room for)\b/i.test(message);
+  const isBookingIntent = /\b(book|reserve|reservation|stay|room for|rezervasyon|oda|ayırt)\b/i.test(message);
   if (isBookingIntent && hotelRooms.length > 0) {
     const isoDates = message.match(/\b\d{4}-\d{2}-\d{2}\b/g) || [];
-    const nameMatch = message.match(/\b(?:for|under|name is|name:)\s+([A-Z][a-z]+(?:\s+[A-Z][a-z]+)+)/);
-    const guestsMatch = message.match(/\b(\d+)\s*(?:guest|guests|people|adult|adults)\b/i);
+    const nameMatch = message.match(/\b(?:for|under|name is|name:|adına|isim)\s+([A-ZÇĞİÖŞÜ][a-zçğıöşü]+(?:\s+[A-ZÇĞİÖŞÜ][a-zçğıöşü]+)+)/);
+    const guestsMatch = message.match(/\b(\d+)\s*(?:guest|guests|people|adult|adults|kişi|misafir)\b/i);
     const matchedRoom = hotelRooms.find((r) => {
       const words = r.name.toLowerCase().split(/\s+/).filter((w) => w.length > 3);
       return words.some((w) => lower.includes(w));
@@ -257,7 +269,10 @@ export function generateLocalRagReply(
       const guestName = nameMatch[1].trim();
       const guests = guestsMatch ? Number(guestsMatch[1]) : 2;
       return {
-        reply: `Wonderful, ${guestName}! I have booked your ${matchedRoom.name} at ${companyName} from ${checkInDate} to ${checkOutDate} at $${matchedRoom.ratePerNight} per night.`,
+        reply:
+          detectedLang === 'tr'
+            ? `Harika, ${guestName}! ${companyName} otelimizde ${checkInDate} - ${checkOutDate} tarihleri arası gecelik $${matchedRoom.ratePerNight} fiyatla ${matchedRoom.name} rezervasyonunuzu oluşturdum.`
+            : `Wonderful, ${guestName}! I have booked your ${matchedRoom.name} at ${companyName} from ${checkInDate} to ${checkOutDate} at $${matchedRoom.ratePerNight} per night.`,
         detectedLanguage: detectedLang,
         robotExpression: 'happy',
         movementCue: 'nod',
@@ -281,7 +296,10 @@ export function generateLocalRagReply(
       .map((r) => `${r.name} ($${r.ratePerNight}/night)`)
       .join(', ');
     return {
-      reply: `I would be delighted to reserve a room at ${companyName}. Our options are ${roomList}. Please share your full name, preferred room, and check-in/check-out dates (YYYY-MM-DD), or use the Bookings tab.`,
+      reply:
+        detectedLang === 'tr'
+          ? `${companyName} otelimizde sizin için memnuniyetle oda rezervasyonu yapabilirim. Oda seçeneklerimiz: ${roomList}. Lütfen adınızı, tercih ettiğiniz odayı ve giriş/çıkış tarihlerinizi (YYYY-AA-GG) paylaşın.`
+          : `I would be delighted to reserve a room at ${companyName}. Our options are ${roomList}. Please share your full name, preferred room, and check-in/check-out dates (YYYY-MM-DD), or use the Bookings tab.`,
       detectedLanguage: detectedLang,
       robotExpression: 'curious',
       movementCue: 'lean_in',
@@ -297,7 +315,10 @@ export function generateLocalRagReply(
 
   if (!top || top.score < 0.12) {
     return {
-      reply: `I could not find that exact detail in ${companyName}'s trained handbook. Would you like me to connect you with a human staff member at the front desk?`,
+      reply:
+        detectedLang === 'tr'
+          ? `Bu ayrıntıyı ${companyName} otel rehberinde bulamadım. Resepsiyondaki insan ekibimizle görüşmek ister misiniz?`
+          : `I could not find that exact detail in ${companyName}'s trained handbook. Would you like me to connect you with a human staff member at the front desk?`,
       detectedLanguage: detectedLang,
       robotExpression: 'empathetic',
       movementCue: 'tilt_left',
@@ -321,7 +342,10 @@ export function generateLocalRagReply(
     localEmo.emotion === 'sadness';
 
   return {
-    reply: `${cleanSnippet} Please let me know if you would like to reserve a room or need anything else at ${companyName}.`,
+    reply:
+      detectedLang === 'tr'
+        ? `${cleanSnippet} ${companyName} otelimizde oda rezervasyonu yapmak veya başka bir konuda yardım almak isterseniz lütfen söyleyin.`
+        : `${cleanSnippet} Please let me know if you would like to reserve a room or need anything else at ${companyName}.`,
     detectedLanguage: detectedLang,
     robotExpression: isNegative ? 'empathetic' : 'happy',
     movementCue: isNegative ? 'lean_in' : 'nod',

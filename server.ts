@@ -4,10 +4,12 @@ import express, { Request, Response } from 'express';
 import path from 'path';
 import fs from 'fs';
 import {
+  Behavior,
   GoogleGenAI,
   Modality,
   ThinkingLevel,
   Type,
+  type FunctionDeclaration,
   type LiveServerMessage,
 } from '@google/genai';
 import { WebSocketServer, type WebSocket } from 'ws';
@@ -72,6 +74,7 @@ function getLiveAiClient(): GoogleGenAI {
 interface ChatRequestBody {
   message: string;
   targetLanguage: string;
+  voiceGender?: 'female' | 'male';
   personality: {
     companionName: string;
     presetId?: string;
@@ -216,10 +219,26 @@ function extractApiErrorInfo(error: unknown): { status: number; message: string;
         receptionistContext,
       } = body;
 
+      const languageNames: Record<string, string> = {
+        en: 'English',
+        es: 'Spanish (Español)',
+        fr: 'French (Français)',
+        de: 'German (Deutsch)',
+        ja: 'Japanese (日本語)',
+        zh: 'Mandarin Chinese (中文)',
+        ko: 'Korean (한국어)',
+        pt: 'Portuguese (Português)',
+        it: 'Italian (Italiano)',
+        tr: 'Turkish (Türkçe)',
+        hi: 'Hindi (हिन्दी)',
+        ar: 'Arabic (العربية)',
+        sw: 'Swahili (Kiswahili)',
+      };
+      const targetLangLabel = languageNames[targetLanguage] || targetLanguage;
       const languageInstruction =
         targetLanguage === 'auto'
           ? 'Detect the language of the user message and reply fluently in that exact same language.'
-          : `Reply fluently in the target language (${targetLanguage}). Even if the user writes in another language, answer in ${targetLanguage}.`;
+          : `Reply fluently in ${targetLangLabel} (language code "${targetLanguage}"). Even if the user writes in another language, answer in ${targetLangLabel}.`;
 
       const lengthGuidance = receptionistContext?.enabled
         ? 'Keep your spoken receptionist response clear, polite, and concise (2-3 sentences).'
@@ -258,10 +277,13 @@ function extractApiErrorInfo(error: unknown): { status: number; message: string;
             .join('\n\n')
         : '';
 
+      const personaGenderLabel = body.voiceGender === 'male' ? 'male' : 'female';
+
       const systemInstruction = [
         receptionistContext?.enabled
           ? [
-              `You are ${personality.companionName || 'Elena'}, the warm, attentive ${receptionistContext.receptionistTitle || 'hotel front-desk receptionist'} for ${receptionistContext.companyName}.`,
+              `You are ${personality.companionName || 'Elena'}, a warm, poised ${personaGenderLabel} ${receptionistContext.receptionistTitle || 'hotel front-desk receptionist'} for ${receptionistContext.companyName}.`,
+              `Match your conversational tone, greetings, and style naturally to a ${personaGenderLabel} hospitality concierge.`,
               `Answer guest questions accurately using ONLY the trained hotel knowledge base and room catalog provided below. Never invent room prices, amenities, or policies not present in the context.`,
               `If a guest asks something outside the trained hotel knowledge, politely apologize and offer to connect them with a human front-desk staff member.`,
               `HOTEL RESERVATION BOOKING PROTOCOL:`,
@@ -270,7 +292,7 @@ function extractApiErrorInfo(error: unknown): { status: number; message: string;
               `- If any of those 4 booking details is missing, set reservationBooking.shouldBook = false, briefly mention matching room rates if helpful, and politely ask for the missing details so you can finalize their reservation.`,
               `- When reservationBooking.shouldBook = true, confirm the guest name, room type, dates, and nightly rate warmly in your reply.`,
             ].join('\n')
-          : `You are ${personality.companionName || 'Elena'}, a warm, poised, emotionally intelligent AI hotel receptionist and guest concierge.`,
+          : `You are ${personality.companionName || 'Elena'}, a warm, poised ${personaGenderLabel} AI hotel receptionist and guest concierge.`,
         languageInstruction,
         lengthGuidance,
         `Personality calibration (0-100 scale):`,
@@ -285,7 +307,7 @@ function extractApiErrorInfo(error: unknown): { status: number; message: string;
           ? `Live vocal/text emotion sensor reads guest state as "${currentLocalEmotion.emotion}" (valence ${currentLocalEmotion.valence.toFixed(2)}, arousal ${currentLocalEmotion.arousal.toFixed(2)}). Adapt your tone empathetically.`
           : '',
         ragBlock,
-        `Choose a fitting robotExpression, movementCue, and emotionTag (SMILE, EMPATHETIC, SURPRISED, or NEUTRAL) matching your facial reaction.`,
+        `Choose a fitting robotExpression, movementCue, emotionTag (SMILE, WARM_NOD, LAUGH, EMPATHETIC, SURPRISED, or NEUTRAL), and expressionIntensity (0.2 to 1.0) matching your facial reaction.`,
         `Do not use markdown bullet lists, [TAG] prefixes inside reply text, or emojis so the reply sounds clean when spoken aloud.`,
       ]
         .filter(Boolean)
@@ -309,11 +331,15 @@ function extractApiErrorInfo(error: unknown): { status: number; message: string;
           },
           emotionTag: {
             type: Type.STRING,
-            description: 'One of: SMILE, EMPATHETIC, SURPRISED, NEUTRAL',
+            description: 'One of: SMILE, WARM_NOD, LAUGH, EMPATHETIC, SURPRISED, NEUTRAL',
+          },
+          expressionIntensity: {
+            type: Type.NUMBER,
+            description: 'Facial expression intensity from 0.2 (subtle) to 1.0 (expressive).',
           },
           detectedLanguage: {
             type: Type.STRING,
-            description: 'ISO 639-1 two-letter language code of the reply (e.g. en, es, fr, de, ja, zh, ko, pt, it, hi, ar, sw).',
+            description: 'ISO 639-1 two-letter language code of the reply (e.g. en, es, fr, de, tr, ja, zh, ko, pt, it, hi, ar, sw).',
           },
           robotExpression: {
             type: Type.STRING,
@@ -437,9 +463,10 @@ function extractApiErrorInfo(error: unknown): { status: number; message: string;
       }
 
       const ttsAi = getTtsClient();
-      const selectedVoice = ['Puck', 'Charon', 'Kore', 'Fenrir', 'Zephyr'].includes(voiceName ?? '')
-        ? voiceName!
-        : 'Kore';
+      const selectedVoice =
+        typeof voiceName === 'string' && voiceName.trim().length > 0
+          ? voiceName.trim()
+          : 'Kore';
 
       const response = await ttsAi.models.generateContent({
         model: 'gemini-3.8-flash-lite-tts',
@@ -477,6 +504,169 @@ function extractApiErrorInfo(error: unknown): { status: number; message: string;
       const info = extractApiErrorInfo(error);
       console.error('TTS API error:', info.message);
       res.status(info.status).json({ error: info.message, code: info.code });
+    }
+  });
+
+  app.get('/api/live/voices', async (_req: Request, res: Response) => {
+    try {
+      const liveAi = getLiveAiClient();
+      const { voices = [] } = await liveAi.voices.list({
+        type: ['prebuilt'],
+        language_code: ['en-US'],
+        page_size: 80,
+      });
+      res.json({
+        voices: voices.map((v) => ({
+          id: v.id,
+          display_name: v.display_name || v.id,
+          gender: String(v.gender || 'unknown').toLowerCase(),
+          description: v.description || '',
+          accent: v.accent || '',
+        })),
+      });
+    } catch {
+      res.json({ voices: [] });
+    }
+  });
+
+  app.post('/api/portrait/detect-landmarks', async (req: Request, res: Response) => {
+    try {
+      const { imageBase64, mimeType } = req.body as {
+        imageBase64?: string;
+        mimeType?: string;
+      };
+      if (!imageBase64 || typeof imageBase64 !== 'string') {
+        res.status(400).json({ error: 'imageBase64 is required.' });
+        return;
+      }
+
+      const cleanBase64 = imageBase64.includes(',')
+        ? imageBase64.split(',')[1]
+        : imageBase64;
+      const safeMime =
+        typeof mimeType === 'string' && mimeType.startsWith('image/')
+          ? mimeType
+          : 'image/png';
+
+      const ai = getAiClient();
+      const landmarkInput = [
+        {
+          type: 'image' as const,
+          mime_type: safeMime,
+          data: cleanBase64,
+        },
+        {
+          type: 'text' as const,
+          text:
+            'Locate the exact facial landmarks on this portrait using decimal numbers strictly between 0.0 and 1.0 (NOT 0-1000 or pixel values), where (0.0, 0.0) is top-left and (1.0, 1.0) is bottom-right. ' +
+            'leftEye is the center of the iris/pupil on the viewer-left side (NOT the eyebrow or forehead). ' +
+            'rightEye is the center of the iris/pupil on the viewer-right side. ' +
+            'mouth is the center between the upper and lower lips. ' +
+            'mouthWidth is the mouth width as a fraction of image width (0.07 to 0.18). ' +
+            'eyeRadius is half the eye width as a fraction of image width (0.022 to 0.055). ' +
+            'Example output: {"leftEye":{"x":0.42,"y":0.33},"rightEye":{"x":0.58,"y":0.33},"mouth":{"x":0.50,"y":0.46},"mouthWidth":0.13,"eyeRadius":0.04}.',
+        },
+      ];
+      const landmarkFormat = {
+        type: 'text' as const,
+        mime_type: 'application/json',
+        schema: {
+          type: 'object',
+          properties: {
+            leftEye: {
+              type: 'object',
+              properties: {
+                x: { type: 'number' },
+                y: { type: 'number' },
+              },
+              required: ['x', 'y'],
+            },
+            rightEye: {
+              type: 'object',
+              properties: {
+                x: { type: 'number' },
+                y: { type: 'number' },
+              },
+              required: ['x', 'y'],
+            },
+            mouth: {
+              type: 'object',
+              properties: {
+                x: { type: 'number' },
+                y: { type: 'number' },
+              },
+              required: ['x', 'y'],
+            },
+            mouthWidth: { type: 'number' },
+            eyeRadius: { type: 'number' },
+          },
+          required: ['leftEye', 'rightEye', 'mouth', 'mouthWidth', 'eyeRadius'],
+        },
+      };
+
+      let interaction;
+      try {
+        interaction = await ai.interactions.create({
+          model: 'gemini-4-hydrogen',
+          input: landmarkInput,
+          store: false,
+          response_format: landmarkFormat,
+        });
+      } catch (primaryErr: unknown) {
+        const primaryInfo = extractApiErrorInfo(primaryErr);
+        if (primaryInfo.status === 429 || primaryInfo.status === 503 || /503|429|demand|unavailable/i.test(primaryInfo.message)) {
+          interaction = await ai.interactions.create({
+            model: 'gemini-3.5-flash-lite',
+            input: landmarkInput,
+            store: false,
+            response_format: landmarkFormat,
+          });
+        } else {
+          throw primaryErr;
+        }
+      }
+
+      const rawJson = (interaction.output_text ?? '').trim();
+      if (!rawJson) {
+        res.status(502).json({ error: 'Landmark detection returned empty response.' });
+        return;
+      }
+
+      const parsed = JSON.parse(rawJson) as {
+        leftEye: { x: number; y: number };
+        rightEye: { x: number; y: number };
+        mouth: { x: number; y: number };
+        mouthWidth: number;
+        eyeRadius: number;
+      };
+
+      const clamp = (v: number, lo: number, hi: number) => {
+        if (!Number.isFinite(v)) return (lo + hi) * 0.5;
+        const scaled = v > 1.5 && v <= 1000 ? v / 1000 : v;
+        return Math.max(lo, Math.min(hi, scaled));
+      };
+
+      res.json({
+        landmarks: {
+          leftEye: {
+            x: clamp(parsed.leftEye?.x, 0.15, 0.85),
+            y: clamp(parsed.leftEye?.y, 0.1, 0.8),
+          },
+          rightEye: {
+            x: clamp(parsed.rightEye?.x, 0.15, 0.85),
+            y: clamp(parsed.rightEye?.y, 0.1, 0.8),
+          },
+          mouth: {
+            x: clamp(parsed.mouth?.x, 0.2, 0.8),
+            y: clamp(parsed.mouth?.y, 0.2, 0.9),
+          },
+          mouthWidth: clamp(parsed.mouthWidth, 0.06, 0.25),
+          eyeRadius: clamp(parsed.eyeRadius, 0.018, 0.065),
+        },
+      });
+    } catch (error: unknown) {
+      const info = extractApiErrorInfo(error);
+      res.status(info.status).json({ error: info.message });
     }
   });
 
@@ -534,6 +724,7 @@ function extractApiErrorInfo(error: unknown): { status: number; message: string;
         amenities: string;
       }>;
       voiceName?: string;
+      voiceGender?: 'female' | 'male';
     }) => {
       if (isConnecting || liveSession || closed) return;
       isConnecting = true;
@@ -542,9 +733,25 @@ function extractApiErrorInfo(error: unknown): { status: number; message: string;
         const name = setup.receptionistName || 'Elena';
         const company = setup.companyName || 'Aurora Grand Hotel';
         const title = setup.receptionistTitle || 'Hotel Receptionist & Concierge';
+        const personaGender = setup.voiceGender === 'male' ? 'male' : 'female';
+        const liveLangMap: Record<string, string> = {
+          en: 'English',
+          es: 'Spanish',
+          fr: 'French',
+          de: 'German',
+          ja: 'Japanese',
+          zh: 'Mandarin Chinese',
+          ko: 'Korean',
+          pt: 'Portuguese',
+          it: 'Italian',
+          tr: 'Turkish (Türkçe)',
+          hi: 'Hindi',
+          ar: 'Arabic',
+          sw: 'Swahili',
+        };
         const langHint =
           setup.targetLanguage && setup.targetLanguage !== 'auto'
-            ? `Respond naturally in language code "${setup.targetLanguage}".`
+            ? `Respond naturally in ${liveLangMap[setup.targetLanguage] || setup.targetLanguage} (code "${setup.targetLanguage}").`
             : 'Match the guest language automatically.';
         const roomsSummary = (setup.rooms || [])
           .map(
@@ -554,9 +761,11 @@ function extractApiErrorInfo(error: unknown): { status: number; message: string;
           .join('\n');
 
         const systemInstruction = [
-          `You are ${name}, the warm, poised ${title} for ${company}.`,
+          `You are ${name}, a helpful, warm, poised ${personaGender} ${title} for ${company}.`,
+          `Adapt your vocal delivery with natural emotional responsiveness—add warmth, soft laughter when appropriate, or gentle empathy matching the guest's tone.`,
           langHint,
           'Speak naturally in short, friendly concierge sentences (1-3 sentences per turn).',
+          'Always call set_expression whenever your emotional reaction changes—for example, call set_expression("smile", 0.9) or set_expression("warm_nod", 0.85) when welcoming or praising, set_expression("laugh", 0.95) when joking or delighted, set_expression("empathetic", 0.85) when the guest shares a concern, and set_expression("surprised", 0.8) when amazed.',
           'Use ONLY the hotel room inventory and guide provided below when answering factual questions. If unsure, offer to connect the guest with a human team member.',
           roomsSummary ? `ROOM INVENTORY:\n${roomsSummary}` : '',
           setup.hotelGuide ? `HOTEL GUIDE:\n${setup.hotelGuide.slice(0, 3500)}` : '',
@@ -564,11 +773,33 @@ function extractApiErrorInfo(error: unknown): { status: number; message: string;
           .filter(Boolean)
           .join('\n\n');
 
-        const chosenVoice = ['Puck', 'Charon', 'Kore', 'Fenrir', 'Zephyr'].includes(
-          setup.voiceName || ''
-        )
-          ? setup.voiceName!
-          : 'Kore';
+        const chosenVoice =
+          typeof setup.voiceName === 'string' && setup.voiceName.trim().length > 0
+            ? setup.voiceName.trim()
+            : personaGender === 'male'
+              ? 'Puck'
+              : 'Kore';
+
+        const setExpressionTool: FunctionDeclaration = {
+          name: 'set_expression',
+          description:
+            'Triggers a natural facial expression on the 3D receptionist avatar (smile, warm_nod, laugh, empathetic, surprised, neutral).',
+          behavior: Behavior.NON_BLOCKING,
+          parameters: {
+            type: Type.OBJECT,
+            properties: {
+              emotion: {
+                type: Type.STRING,
+                description: 'One of: smile, warm_nod, laugh, empathetic, surprised, neutral',
+              },
+              intensity: {
+                type: Type.NUMBER,
+                description: 'Expression intensity from 0.2 (subtle) to 1.0 (expressive).',
+              },
+            },
+            required: ['emotion'],
+          },
+        };
 
         liveSession = await liveAi.live.connect({
           model: 'gemini-4-live',
@@ -577,6 +808,7 @@ function extractApiErrorInfo(error: unknown): { status: number; message: string;
             speechConfig: {
               voiceConfig: { prebuiltVoiceConfig: { voiceName: chosenVoice } },
             },
+            tools: [{ functionDeclarations: [setExpressionTool] }],
             inputAudioTranscription: {},
             outputAudioTranscription: {},
             systemInstruction,
@@ -596,6 +828,30 @@ function extractApiErrorInfo(error: unknown): { status: number; message: string;
               for (const part of content?.modelTurn?.parts ?? []) {
                 if (part.inlineData?.data) {
                   sendSafe({ type: 'audio', audio: part.inlineData.data });
+                }
+              }
+              for (const call of message.toolCall?.functionCalls ?? []) {
+                if (call.name === 'set_expression') {
+                  const args = (call.args || {}) as {
+                    emotion?: string;
+                    intensity?: number;
+                  };
+                  const emotion = String(args.emotion || 'smile').toLowerCase();
+                  const parsedIntensity = Number(args.intensity ?? 0.85);
+                  const intensity = Number.isFinite(parsedIntensity)
+                    ? Math.max(0.2, Math.min(1, parsedIntensity))
+                    : 0.85;
+
+                  sendSafe({ type: 'expression', emotion, intensity });
+                  liveSession?.sendToolResponse({
+                    functionResponses: [
+                      {
+                        id: call.id,
+                        name: call.name,
+                        response: { applied: true, emotion, intensity },
+                      },
+                    ],
+                  });
                 }
               }
               if (content?.interrupted) {
