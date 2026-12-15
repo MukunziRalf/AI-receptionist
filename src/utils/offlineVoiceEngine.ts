@@ -380,9 +380,16 @@ export function startSpeechRecognition(
 }
 
 const FEMALE_VOICE_HINTS =
-  /female|woman|girl|samantha|victoria|karen|tessa|fiona|moira|zira|hazel|susan|jenny|aria|sonia|libby|ava|emma|serena|claire|allison|kate|helen|julie|catherine|natasha|monica|paulina|amelie|audrey|alice|mei|kyoko|yuna|yelda|emel|filiz|google us english|natural/i;
+  /female|woman|girl|samantha|victoria|karen|tessa|fiona|moira|zira|hazel|susan|jenny|aria|sonia|libby|ava|emma|serena|claire|allison|kate|helen|julie|catherine|natasha|monica|paulina|amelie|audrey|alice|mei|kyoko|yuna|yelda|emel|filiz|defne|michelle|ana|clara|elizabeth|ashley|amber|flo|sandy|shelley|kathy|grandma|nicky|ellen|maisie|google us english/i;
 const MALE_VOICE_HINTS =
-  /\bmale\b|david|daniel|mark|alex|fred|aaron|guy|george|thomas|albert|james|arthur|oliver|ryan|christopher|rishi|jorge|diego|luca|tolga|ahmet/i;
+  /\bmale\b|david|daniel|mark|alex|fred|aaron|guy|george|thomas|albert|james|arthur|oliver|ryan|christopher|rishi|jorge|diego|luca|tolga|ahmet|andrew|brian|eric|roger|steffan|liam|william|tony|jacob|brandon|davis|jason|steven|edward|frank|matthew|emre|kerem|eddy|reed|rocko|grandpa|ralph|bruce|junior/i;
+
+if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+  window.speechSynthesis.getVoices();
+  window.speechSynthesis.onvoiceschanged = () => {
+    window.speechSynthesis.getVoices();
+  };
+}
 
 export function speakLocally(
   text: string,
@@ -390,7 +397,9 @@ export function speakLocally(
   expressiveness: number,
   onStart: () => void,
   onEnd: () => void,
-  voiceGender: 'female' | 'male' = 'female'
+  voiceGender: 'female' | 'male' = 'female',
+  preferredLocalVoiceURI?: string,
+  voicePresetId?: string
 ): void {
   if (typeof window.speechSynthesis === 'undefined') {
     onStart();
@@ -406,18 +415,51 @@ export function speakLocally(
   const langPrefix = locale.split('-')[0].toLowerCase();
   const langVoices = voices.filter((v) => v.lang.toLowerCase().startsWith(langPrefix));
   const pool = langVoices.length > 0 ? langVoices : voices;
-
   const exactLocale = pool.filter((v) => v.lang.toLowerCase() === locale.toLowerCase());
-  const genderPool = exactLocale.length > 0 ? exactLocale : pool;
 
-  let chosenVoice =
+  const matchesRequestedGender = (v: SpeechSynthesisVoice) =>
     voiceGender === 'female'
-      ? genderPool.find(
-          (v) => FEMALE_VOICE_HINTS.test(v.name) && !MALE_VOICE_HINTS.test(v.name)
-        ) || genderPool.find((v) => !MALE_VOICE_HINTS.test(v.name))
-      : genderPool.find(
-          (v) => MALE_VOICE_HINTS.test(v.name) && !FEMALE_VOICE_HINTS.test(v.name)
-        ) || genderPool.find((v) => !FEMALE_VOICE_HINTS.test(v.name));
+      ? FEMALE_VOICE_HINTS.test(v.name) && !MALE_VOICE_HINTS.test(v.name)
+      : MALE_VOICE_HINTS.test(v.name) && !FEMALE_VOICE_HINTS.test(v.name);
+
+  let chosenVoice: SpeechSynthesisVoice | undefined;
+
+  if (preferredLocalVoiceURI && preferredLocalVoiceURI !== 'auto') {
+    chosenVoice = voices.find((v) => v.voiceURI === preferredLocalVoiceURI);
+  }
+
+  const explicitGenderMatches = [
+    ...exactLocale.filter(matchesRequestedGender),
+    ...pool.filter(
+      (v) => matchesRequestedGender(v) && !exactLocale.some((ev) => ev.voiceURI === v.voiceURI)
+    ),
+  ];
+
+  if (!chosenVoice && explicitGenderMatches.length > 0) {
+    // Spread studio preset selection across distinct device voices of the same gender when available
+    let idx = 0;
+    if (voicePresetId && explicitGenderMatches.length > 1) {
+      let hash = 0;
+      for (let i = 0; i < voicePresetId.length; i++) {
+        hash = (hash * 31 + voicePresetId.charCodeAt(i)) >>> 0;
+      }
+      idx = hash % explicitGenderMatches.length;
+    }
+    chosenVoice = explicitGenderMatches[idx];
+  }
+
+  const explicitGenderVoice = Boolean(
+    chosenVoice && matchesRequestedGender(chosenVoice)
+  );
+
+  if (!chosenVoice) {
+    chosenVoice =
+      voiceGender === 'female'
+        ? exactLocale.find((v) => !MALE_VOICE_HINTS.test(v.name)) ||
+          pool.find((v) => !MALE_VOICE_HINTS.test(v.name))
+        : exactLocale.find((v) => !FEMALE_VOICE_HINTS.test(v.name)) ||
+          pool.find((v) => !FEMALE_VOICE_HINTS.test(v.name));
+  }
 
   if (!chosenVoice && pool.length > 0) {
     chosenVoice = pool[0];
@@ -425,11 +467,37 @@ export function speakLocally(
 
   if (chosenVoice) {
     utterance.voice = chosenVoice;
+    utterance.lang = chosenVoice.lang || locale;
   }
 
-  const basePitch = voiceGender === 'female' ? 1.12 : 0.92;
-  utterance.pitch = Math.min(1.35, Math.max(0.75, basePitch + (expressiveness / 100 - 0.5) * 0.14));
-  utterance.rate = 0.98;
+  const presetTuning: Record<string, { pitchOffset: number; rate: number }> = {
+    kore: { pitchOffset: 0.0, rate: 0.97 },
+    aoede: { pitchOffset: 0.08, rate: 1.01 },
+    leda: { pitchOffset: -0.04, rate: 0.94 },
+    zephyr: { pitchOffset: 0.06, rate: 1.03 },
+    achernar: { pitchOffset: 0.1, rate: 0.95 },
+    callirrhoe: { pitchOffset: 0.03, rate: 0.99 },
+    despina: { pitchOffset: -0.02, rate: 0.96 },
+    erinome: { pitchOffset: 0.05, rate: 1.0 },
+    puck: { pitchOffset: 0.05, rate: 1.02 },
+    charon: { pitchOffset: -0.05, rate: 0.95 },
+    fenrir: { pitchOffset: -0.08, rate: 0.94 },
+    orus: { pitchOffset: 0.0, rate: 0.99 },
+  };
+  const tune = voicePresetId ? presetTuning[voicePresetId.toLowerCase()] : undefined;
+
+  const basePitch = explicitGenderVoice
+    ? voiceGender === 'female'
+      ? 1.08
+      : 0.9
+    : voiceGender === 'female'
+      ? 1.24
+      : 0.76;
+  utterance.pitch = Math.min(
+    1.45,
+    Math.max(0.68, basePitch + (expressiveness / 100 - 0.5) * 0.1 + (tune?.pitchOffset ?? 0))
+  );
+  utterance.rate = tune?.rate ?? 0.98;
 
   utterance.onstart = onStart;
   utterance.onend = onEnd;

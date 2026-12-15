@@ -18,6 +18,9 @@ interface OfflineVoicePanelProps {
   onChangeVoiceGender: (gender: VoiceGender) => void;
   voiceName: string;
   onChangeVoiceName: (name: string) => void;
+  localVoiceUri?: string;
+  onChangeLocalVoiceUri?: (uri: string) => void;
+  receptionistName?: string;
   onPreviewVoice?: () => void;
   speechRecognitionMode: 'on_device' | 'browser_speech' | 'acoustic_only' | 'idle';
   isMicActive: boolean;
@@ -55,6 +58,9 @@ export const OfflineVoicePanel: React.FC<OfflineVoicePanelProps> = ({
   onChangeVoiceGender,
   voiceName,
   onChangeVoiceName,
+  localVoiceUri = 'auto',
+  onChangeLocalVoiceUri,
+  receptionistName,
   onPreviewVoice,
   speechRecognitionMode,
   isMicActive,
@@ -71,6 +77,26 @@ export const OfflineVoicePanel: React.FC<OfflineVoicePanelProps> = ({
   const [newAction, setNewAction] = useState<TrainedVoiceCommand['action']>('greet');
   const [isRecordingCmd, setIsRecordingCmd] = useState(false);
   const [extraVoices, setExtraVoices] = useState<PrebuiltVoiceOption[]>([]);
+  const [deviceVoices, setDeviceVoices] = useState<Array<{ uri: string; label: string }>>([]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+    const syncDeviceVoices = () => {
+      const list = window.speechSynthesis
+        .getVoices()
+        .map((v) => ({
+          uri: v.voiceURI,
+          label: `${v.name} (${v.lang})`,
+        }))
+        .sort((a, b) => a.label.localeCompare(b.label));
+      setDeviceVoices(list);
+    };
+    syncDeviceVoices();
+    window.speechSynthesis.addEventListener?.('voiceschanged', syncDeviceVoices);
+    return () => {
+      window.speechSynthesis.removeEventListener?.('voiceschanged', syncDeviceVoices);
+    };
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -82,7 +108,7 @@ export const OfflineVoicePanel: React.FC<OfflineVoicePanelProps> = ({
         const discovered: PrebuiltVoiceOption[] = data.voices
           .filter((v) => v.id && !knownIds.has(v.id.toLowerCase()))
           .filter((v) => v.gender === 'female' || v.gender === 'male')
-          .slice(0, 12)
+          .slice(0, 16)
           .map((v) => ({
             id: v.id,
             label: v.display_name || v.id,
@@ -215,12 +241,18 @@ export const OfflineVoicePanel: React.FC<OfflineVoicePanelProps> = ({
         </div>
       </div>
 
-      {/* Receptionist Persona & Switchable Male / Female Prebuilt Voices */}
+      {/* Receptionist Persona & Switchable Women / Men Voices */}
       <div className="pb-4 border-b border-[#1E2636]">
         <div className="flex items-center justify-between gap-2 mb-2">
           <div className="flex items-center gap-2 text-xs font-medium text-slate-200">
             <UserCheck className="w-4 h-4 text-cyan-400" />
-            <span>Receptionist Voice & Persona</span>
+            <span>
+              Receptionist Voice & Persona ·{' '}
+              <span className="text-cyan-300">
+                {receptionistName || (voiceGender === 'male' ? 'Julian' : 'Elena')} (
+                {voiceGender === 'male' ? 'Man' : 'Woman'})
+              </span>
+            </span>
           </div>
           {onPreviewVoice && (
             <button
@@ -243,7 +275,7 @@ export const OfflineVoicePanel: React.FC<OfflineVoicePanelProps> = ({
                 : 'text-slate-400 hover:text-slate-200'
             }`}
           >
-            Lady / Female Concierge
+            Woman (Female)
           </button>
           <button
             type="button"
@@ -254,7 +286,7 @@ export const OfflineVoicePanel: React.FC<OfflineVoicePanelProps> = ({
                 : 'text-slate-400 hover:text-slate-200'
             }`}
           >
-            Male Concierge
+            Man (Male)
           </button>
         </div>
 
@@ -281,8 +313,30 @@ export const OfflineVoicePanel: React.FC<OfflineVoicePanelProps> = ({
             );
           })}
         </div>
+        {onChangeLocalVoiceUri && deviceVoices.length > 0 && (
+          <div className="mt-3 pt-3 border-t border-[#1E2636]/70">
+            <label className="block text-[11px] font-medium text-slate-300 mb-1.5">
+              Browser / Device Voice (On-Device & Cloud Fallback)
+            </label>
+            <select
+              aria-label="Browser Device Voice"
+              value={localVoiceUri}
+              onChange={(e) => onChangeLocalVoiceUri(e.target.value)}
+              className="w-full px-3 py-2 text-xs bg-[#07090E] border border-[#1E2636] rounded text-slate-200 focus:outline-none focus:border-cyan-500"
+            >
+              <option value="auto">
+                Auto-match {voiceGender === 'female' ? 'Woman' : 'Man'} voice ({voicesForGender.find((v) => v.id.toLowerCase() === voiceName.toLowerCase())?.label || voiceName})
+              </option>
+              {deviceVoices.map((dv) => (
+                <option key={dv.uri} value={dv.uri}>
+                  {dv.label}
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
         <p className="mt-2 text-[11px] text-slate-400 leading-relaxed">
-          Switching persona updates both the prebuilt {voiceGender} voice and receptionist style instructions, while live expression calls trigger smiles, warm nods, and laughter.
+          Switching Woman or Man updates both the receptionist voice and display name automatically.
         </p>
       </div>
 

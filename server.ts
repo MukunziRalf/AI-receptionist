@@ -247,12 +247,12 @@ function extractApiErrorInfo(error: unknown): { status: number; message: string;
           : `Reply fluently in ${targetLangLabel} (language code "${targetLanguage}"). Even if the user writes in another language, answer in ${targetLangLabel}.`;
 
       const lengthGuidance = receptionistContext?.enabled
-        ? 'Keep your spoken receptionist response clear, polite, and concise (2-3 sentences).'
+        ? 'Give ONLY the necessary information the guest asked for in 1 to 2 short, direct sentences (under 30 words whenever possible). Omit filler, extra background, or unrequested details.'
         : personality.conciseness >= 75
-          ? 'Keep your spoken reply crisp and concise (1-3 sentences).'
+          ? 'Give ONLY the necessary information in 1-2 short, direct sentences.'
           : personality.conciseness >= 40
-            ? 'Keep your spoken reply natural and conversational (2-4 sentences).'
-            : 'Feel free to give a rich, thoughtful, detailed reply (3-6 sentences).';
+            ? 'Keep your spoken reply concise and direct (1-2 sentences).'
+            : 'Keep your spoken reply natural and clear (2-3 sentences).';
 
       const roomCatalogBlock =
         receptionistContext?.hotelRooms && receptionistContext.hotelRooms.length > 0
@@ -481,30 +481,44 @@ function extractApiErrorInfo(error: unknown): { status: number; message: string;
           ? voiceName.trim()
           : 'Kore';
 
-      const response = await ttsAi.models.generateContent({
-        model: 'gemini-3.8-flash-lite-tts',
-        contents: [
-          {
-            role: 'user',
-            parts: [
-              {
-                text,
-                speechMetadata: {
-                  style: style || 'Warm, poised, friendly hotel concierge voice',
+      const requestTts = () =>
+        ttsAi.models.generateContent({
+          model: 'gemini-3.8-flash-lite-tts',
+          contents: [
+            {
+              role: 'user',
+              parts: [
+                {
+                  text,
+                  speechMetadata: {
+                    style: style || 'Warm, poised, friendly hotel concierge voice',
+                  },
                 },
+              ],
+            },
+          ],
+          config: {
+            responseModalities: ['AUDIO'],
+            speechConfig: {
+              voiceConfig: {
+                prebuiltVoiceConfig: { voiceName: selectedVoice },
               },
-            ],
-          },
-        ],
-        config: {
-          responseModalities: ['AUDIO'],
-          speechConfig: {
-            voiceConfig: {
-              prebuiltVoiceConfig: { voiceName: selectedVoice },
             },
           },
-        },
-      });
+        });
+
+      let response;
+      try {
+        response = await requestTts();
+      } catch (firstErr: unknown) {
+        const firstInfo = extractApiErrorInfo(firstErr);
+        if (firstInfo.status === 429 || firstInfo.status === 503) {
+          await new Promise((r) => setTimeout(r, 450));
+          response = await requestTts();
+        } else {
+          throw firstErr;
+        }
+      }
 
       const base64Audio = response.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
       if (!base64Audio) {
@@ -777,7 +791,7 @@ function extractApiErrorInfo(error: unknown): { status: number; message: string;
           `You are ${name}, a helpful, warm, poised ${personaGender} ${title} for ${company}.`,
           `Adapt your vocal delivery with natural emotional responsiveness—add warmth, soft laughter when appropriate, or gentle empathy matching the guest's tone.`,
           langHint,
-          'Speak naturally in short, friendly concierge sentences (1-3 sentences per turn).',
+          'Give ONLY the necessary information requested in 1-2 very short, direct sentences without extra filler.',
           'Always call set_expression whenever your emotional reaction changes—for example, call set_expression("smile", 0.9) or set_expression("warm_nod", 0.85) when welcoming or praising, set_expression("laugh", 0.95) when joking or delighted, set_expression("empathetic", 0.85) when the guest shares a concern, and set_expression("surprised", 0.8) when amazed.',
           'Use ONLY the hotel room inventory and guide provided below when answering factual questions. If unsure, offer to connect the guest with a human team member.',
           roomsSummary ? `ROOM INVENTORY:\n${roomsSummary}` : '',

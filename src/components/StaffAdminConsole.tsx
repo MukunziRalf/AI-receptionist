@@ -130,6 +130,8 @@ interface StaffAdminConsoleProps {
   onChangeVoiceGender: (gender: VoiceGender) => void;
   voiceName: string;
   onChangeVoiceName: (name: string) => void;
+  localVoiceUri: string;
+  onChangeLocalVoiceUri: (uri: string) => void;
   onPreviewVoice: () => void;
   speechRecognitionMode: 'on_device' | 'browser_speech' | 'acoustic_only' | 'idle';
   isMicActive: boolean;
@@ -357,6 +359,9 @@ export const StaffAdminConsole: React.FC<StaffAdminConsoleProps> = (props) => {
               onChangeVoiceGender={props.onChangeVoiceGender}
               voiceName={props.voiceName}
               onChangeVoiceName={props.onChangeVoiceName}
+              localVoiceUri={props.localVoiceUri}
+              onChangeLocalVoiceUri={props.onChangeLocalVoiceUri}
+              receptionistName={props.personality.companionName || (props.voiceGender === 'male' ? 'Julian' : 'Elena')}
               onPreviewVoice={props.onPreviewVoice}
               speechRecognitionMode={props.speechRecognitionMode}
               isMicActive={props.isMicActive}
@@ -533,7 +538,7 @@ export const StaffAdminConsole: React.FC<StaffAdminConsoleProps> = (props) => {
         {/* Right: Staff Live Receptionist Test & Preview */}
         <aside className="lg:col-span-5 flex flex-col gap-4">
           <ThreeHumanAvatarStage
-            receptionistName={props.personality.companionName || 'Elena'}
+            receptionistName={props.personality.companionName || (props.voiceGender === 'male' ? 'Julian' : 'Elena')}
             companyName={props.businessProfile.companyName}
             receptionistTitle={props.businessProfile.receptionistTitle}
             emotionTag={props.emotionTag}
@@ -561,7 +566,12 @@ export const StaffAdminConsole: React.FC<StaffAdminConsoleProps> = (props) => {
 
           <div className="bg-[#0B0E17] border border-[#1E2636] rounded-lg p-4 flex flex-col gap-3">
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-              <span className="font-medium text-slate-200">Staff Live Test Sandbox</span>
+              <span className="font-medium text-slate-200">
+                Test Sandbox ·{' '}
+                <span className="text-cyan-300">
+                  {props.personality.companionName || (props.voiceGender === 'male' ? 'Julian' : 'Elena')}
+                </span>
+              </span>
               <div className="flex flex-wrap items-center gap-2">
                 <div className="flex items-center bg-[#07090E] border border-[#1E2636] rounded p-0.5 text-[11px]">
                   <button
@@ -573,7 +583,7 @@ export const StaffAdminConsole: React.FC<StaffAdminConsoleProps> = (props) => {
                         : 'text-slate-400 hover:text-slate-200'
                     }`}
                   >
-                    Lady
+                    Woman
                   </button>
                   <button
                     type="button"
@@ -584,7 +594,7 @@ export const StaffAdminConsole: React.FC<StaffAdminConsoleProps> = (props) => {
                         : 'text-slate-400 hover:text-slate-200'
                     }`}
                   >
-                    Male
+                    Man
                   </button>
                 </div>
                 <select
@@ -598,7 +608,19 @@ export const StaffAdminConsole: React.FC<StaffAdminConsoleProps> = (props) => {
                       {v.label}
                     </option>
                   ))}
+                  {!PREBUILT_VOICES.some(
+                    (v) => v.gender === props.voiceGender && v.id.toLowerCase() === props.voiceName.toLowerCase()
+                  ) && (
+                    <option value={props.voiceName}>{props.voiceName}</option>
+                  )}
                 </select>
+                <button
+                  type="button"
+                  onClick={() => props.onChangeSection('voice')}
+                  className="px-2 py-1 bg-[#07090E] border border-[#1E2636] rounded text-[11px] text-cyan-300 hover:border-cyan-500/40"
+                >
+                  All Voices
+                </button>
                 <label className="flex items-center gap-1.5 text-slate-400">
                   <Globe className="w-3.5 h-3.5 text-cyan-400" />
                   <select

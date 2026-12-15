@@ -163,7 +163,7 @@ export default function App() {
       {
         id: 'welcome-1',
         role: 'companion',
-        text: 'Welcome to Aurora Grand Hotel! I am Elena, your AI receptionist. Ask me about our rooms, check-in times, or amenities, book a reservation directly with me, or train me on your own hotel details.',
+        text: 'Welcome to Aurora Grand Hotel! I am Elena, your AI receptionist. How may I help you today?',
         languageCode: 'en',
         timestamp: Date.now(),
         expression: 'happy',
@@ -198,6 +198,7 @@ export default function App() {
     voiceEngine: VoiceOutputEngine;
     voiceGender?: VoiceGender;
     voiceName?: string;
+    localVoiceUri?: string;
     autoSpeak: boolean;
     ragEnabled?: boolean;
   }>(STORAGE_KEYS.settings, {
@@ -206,6 +207,7 @@ export default function App() {
     voiceEngine: 'cloud',
     voiceGender: 'female',
     voiceName: 'Kore',
+    localVoiceUri: 'auto',
     autoSpeak: true,
     ragEnabled: true,
   });
@@ -215,6 +217,7 @@ export default function App() {
   const [voiceEngine, setVoiceEngine] = useState<VoiceOutputEngine>(savedSettings.voiceEngine);
   const [voiceGender, setVoiceGender] = useState<VoiceGender>(savedSettings.voiceGender || 'female');
   const [voiceName, setVoiceName] = useState<string>(savedSettings.voiceName || 'Kore');
+  const [localVoiceUri, setLocalVoiceUri] = useState<string>(savedSettings.localVoiceUri || 'auto');
   const [autoSpeak, setAutoSpeak] = useState<boolean>(savedSettings.autoSpeak);
   const [ragEnabled, setRagEnabled] = useState<boolean>(savedSettings.ragEnabled ?? true);
 
@@ -339,6 +342,21 @@ export default function App() {
   const ttsSourceRef = useRef<AudioBufferSourceNode | null>(null);
   const ttsRafRef = useRef<number>(0);
   const ttsAbortRef = useRef<AbortController | null>(null);
+  const chatAbortRef = useRef<AbortController | null>(null);
+  const namesByGenderRef = useRef<{ female: string; male: string }>({
+    female:
+      voiceGender === 'female' &&
+      personality.companionName &&
+      personality.companionName.trim().toLowerCase() !== 'julian'
+        ? personality.companionName
+        : 'Elena',
+    male:
+      voiceGender === 'male' &&
+      personality.companionName &&
+      personality.companionName.trim().toLowerCase() !== 'elena'
+        ? personality.companionName
+        : 'Julian',
+  });
   const lastProsodyReadingAt = useRef<number>(0);
   const servoControllerRef = useRef<HardwareServoController>(new HardwareServoController());
   const speechTurnStartedAt = useRef<number>(Date.now());
@@ -382,11 +400,12 @@ export default function App() {
         voiceEngine,
         voiceGender,
         voiceName,
+        localVoiceUri,
         autoSpeak,
         ragEnabled,
       })
     );
-  }, [targetLanguage, processingMode, voiceEngine, voiceGender, voiceName, autoSpeak, ragEnabled]);
+  }, [targetLanguage, processingMode, voiceEngine, voiceGender, voiceName, localVoiceUri, autoSpeak, ragEnabled]);
 
   useEffect(() => {
     localStorage.setItem(STORAGE_KEYS.business, JSON.stringify(businessProfile));
@@ -575,6 +594,7 @@ export default function App() {
       audioPlayerRef.current.pause();
       audioPlayerRef.current = null;
     }
+    geminiLiveRef.current?.interruptPlayback();
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       window.speechSynthesis.cancel();
     }
@@ -584,8 +604,15 @@ export default function App() {
   }, []);
 
   const speakResponse = useCallback(
-    async (text: string, langCode: string) => {
+    async (
+      text: string,
+      langCode: string,
+      voiceOverride?: { voiceName?: string; voiceGender?: VoiceGender; localVoiceUri?: string }
+    ) => {
       stopActiveTtsPlayback();
+      const activeVoiceName = voiceOverride?.voiceName ?? voiceName;
+      const activeVoiceGender = voiceOverride?.voiceGender ?? voiceGender;
+      const activeLocalVoiceUri = voiceOverride?.localVoiceUri ?? localVoiceUri;
       const { cleanText } = parseAndStripEmotionTag(text);
       const timeline = textToVisemeTimeline(cleanText);
       const estDuration = Math.max(1100, cleanText.length * 62);
@@ -620,7 +647,7 @@ export default function App() {
       if (effectiveEngine === 'cloud' || effectiveEngine === 'gemini_live') {
         const controller = new AbortController();
         ttsAbortRef.current = controller;
-        const timeoutId = window.setTimeout(() => controller.abort(), 5000);
+        const timeoutId = window.setTimeout(() => controller.abort(), 8000);
         try {
           const res = await fetch('/api/companion/tts', {
             method: 'POST',
@@ -628,8 +655,8 @@ export default function App() {
             signal: controller.signal,
             body: JSON.stringify({
               text: cleanText,
-              voiceName,
-              style: `Speak in ${langMeta.name} as a poised ${voiceGender} hotel receptionist with warmth ${personality.warmth}/100`,
+              voiceName: activeVoiceName,
+              style: `Speak in ${langMeta.name} as a poised ${activeVoiceGender} hotel receptionist with warmth ${personality.warmth}/100`,
             }),
           });
           window.clearTimeout(timeoutId);
@@ -744,7 +771,9 @@ export default function App() {
           setPipelineStage('output_servo');
         },
         finishSpeaking,
-        voiceGender
+        activeVoiceGender,
+        activeLocalVoiceUri,
+        activeVoiceName
       );
     },
     [
@@ -753,6 +782,7 @@ export default function App() {
       voiceEngine,
       voiceGender,
       voiceName,
+      localVoiceUri,
       targetLanguage,
       personality.warmth,
       personality.expressiveness,
@@ -807,7 +837,13 @@ export default function App() {
   const sendMessage = useCallback(
     async (rawText: string) => {
       const text = rawText.trim();
-      if (!text || isThinking) return;
+      if (!text) return;
+
+      // Immediately interrupt any active speech or in-flight reply when guest asks a question
+      stopActiveTtsPlayback();
+      chatAbortRef.current?.abort();
+      const chatController = new AbortController();
+      chatAbortRef.current = chatController;
 
       setErrorBanner(null);
       setInputText('');
@@ -856,6 +892,7 @@ export default function App() {
               const embRes = await fetch('/api/rag/embed', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
+                signal: chatController.signal,
                 body: JSON.stringify({ texts: [text] }),
               });
               if (embRes.ok) {
@@ -866,6 +903,7 @@ export default function App() {
               // Fall back seamlessly to local lexical scoring
             }
           }
+          if (chatController.signal.aborted) return;
           retrievedChunks = queryEmbedding
             ? retrieveChunksHybrid(text, queryEmbedding, businessProfile.chunks, 4)
             : retrieveChunksLocal(text, businessProfile.chunks, 4);
@@ -1014,6 +1052,7 @@ export default function App() {
           const response = await fetch('/api/companion/chat', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
+            signal: chatController.signal,
             body: JSON.stringify({
               message: text,
               targetLanguage,
@@ -1047,6 +1086,7 @@ export default function App() {
             }),
           });
 
+          if (chatController.signal.aborted) return;
           const data = await response.json();
           if (!response.ok) {
             // Seamless automatic failover to local hotel receptionist RAG on quota OR high-demand 503 spikes
@@ -1174,6 +1214,7 @@ export default function App() {
           void speakResponse(finalReply, companionMsg.languageCode);
         }
       } catch (err: unknown) {
+        if (chatController.signal.aborted) return;
         const msg = err instanceof Error ? err.message : 'Unable to reach receptionist engine.';
         setErrorBanner(msg);
         setExpression('empathetic');
@@ -1181,11 +1222,13 @@ export default function App() {
         triggerMovement('tilt_left');
         setPipelineStage(isMicActive && continuousLoop ? 'input_stt' : 'idle');
       } finally {
-        setIsThinking(false);
+        if (chatAbortRef.current === chatController) {
+          chatAbortRef.current = null;
+          setIsThinking(false);
+        }
       }
     },
     [
-      isThinking,
       isMicActive,
       prosody,
       targetLanguage,
@@ -1198,6 +1241,7 @@ export default function App() {
       businessProfile,
       activeHotelRooms,
       continuousLoop,
+      stopActiveTtsPlayback,
       triggerMovement,
       speakResponse,
       commitReservationFromDraft,
@@ -1233,6 +1277,8 @@ export default function App() {
   // Refs to avoid stale closures inside audio pipeline callbacks
   const sendMessageRef = useRef(sendMessage);
   sendMessageRef.current = sendMessage;
+  const stopTtsRef = useRef(stopActiveTtsPlayback);
+  stopTtsRef.current = stopActiveTtsPlayback;
   const trainedCmdsRef = useRef(trainedCommands);
   trainedCmdsRef.current = trainedCommands;
   const handleCmdTriggerRef = useRef(handleTrainedCommandTrigger);
@@ -1248,6 +1294,7 @@ export default function App() {
     liveInputBufferRef.current = '';
     liveReplyIdRef.current = null;
     setLiveAudioJawOpen(0);
+    setIsAudioDriven(false);
     setIsSpeaking(false);
     setIsMicActive(false);
     setSpeechRecognitionMode('idle');
@@ -1258,6 +1305,7 @@ export default function App() {
 
   const startMicrophone = useCallback(async () => {
     if (isMicActive) return;
+    stopActiveTtsPlayback();
     setErrorBanner(null);
 
     if (processingMode === 'hybrid' && voiceEngine === 'gemini_live') {
@@ -1344,6 +1392,13 @@ export default function App() {
               setExpression('neutral');
             }
           },
+          onInterrupted: () => {
+            liveReplyIdRef.current = null;
+            setLiveAudioJawOpen(0);
+            setIsAudioDriven(false);
+            setIsSpeaking(false);
+            setPipelineStage('input_stt');
+          },
           onTurnComplete: (completedText) => {
             if (liveReplyIdRef.current && completedText) {
               const targetId = liveReplyIdRef.current;
@@ -1371,7 +1426,7 @@ export default function App() {
         setPipelineStage('input_stt');
         await client.connect({
           companyName: businessProfile.companyName,
-          receptionistName: personality.companionName || 'Elena',
+          receptionistName: personality.companionName || (voiceGender === 'male' ? 'Julian' : 'Elena'),
           receptionistTitle: businessProfile.receptionistTitle,
           targetLanguage,
           hotelGuide: businessProfile.rawDocument,
@@ -1422,11 +1477,13 @@ export default function App() {
         processingMode === 'offline',
         (interim) => {
           setInterimTranscript(interim);
-          if (interim) {
+          if (interim.trim().length >= 2) {
+            stopTtsRef.current();
             setPipelineStage('input_stt');
           }
         },
         (finalText) => {
+          stopTtsRef.current();
           const sttMs = Math.max(80, Math.min(4500, Date.now() - speechTurnStartedAt.current));
           setTimings((prev) => ({ ...prev, sttLastMs: sttMs }));
           speechTurnStartedAt.current = Date.now();
@@ -1455,12 +1512,14 @@ export default function App() {
     businessProfile.rawDocument,
     personality.companionName,
     activeHotelRooms,
+    stopActiveTtsPlayback,
     triggerMovement,
     stopMicrophone,
   ]);
 
   useEffect(() => {
     return () => {
+      chatAbortRef.current?.abort();
       micPipelineRef.current?.stop();
       speechHandleRef.current?.stop();
       geminiLiveRef.current?.disconnect();
@@ -1481,8 +1540,15 @@ export default function App() {
     const recHandle = startSpeechRecognition(
       langMeta.speechLocale,
       processingMode === 'offline',
-      (interim) => setInterimTranscript(interim),
+      (interim) => {
+        setInterimTranscript(interim);
+        if (interim.trim().length >= 2) {
+          stopTtsRef.current();
+          setPipelineStage('input_stt');
+        }
+      },
       (finalText) => {
+        stopTtsRef.current();
         setInterimTranscript('');
         void sendMessageRef.current(finalText);
       },
@@ -1960,11 +2026,14 @@ export default function App() {
   }, [staffPinEnabled, staffUnlocked, navigateToMode]);
 
   const handleResetGuestSession = useCallback(() => {
+    const activeName =
+      personality.companionName || (voiceGender === 'male' ? 'Julian' : 'Elena');
+    stopActiveTtsPlayback();
     setMessages([
       {
         id: `welcome-${Date.now()}`,
         role: 'companion',
-        text: `Welcome to ${businessProfile.companyName}! I am ${personality.companionName || 'Elena'}, your AI receptionist. How may I assist you today?`,
+        text: `Welcome to ${businessProfile.companyName}! I am ${activeName}, your AI receptionist. How may I help you today?`,
         languageCode: 'en',
         timestamp: Date.now(),
         expression: 'happy',
@@ -1976,32 +2045,155 @@ export default function App() {
     setErrorBanner(null);
     setEmotionTag('SMILE');
     setExpression('happy');
-  }, [businessProfile.companyName, personality.companionName]);
+  }, [businessProfile.companyName, personality.companionName, voiceGender, stopActiveTtsPlayback]);
 
   const handleToggleAutoSpeak = useCallback(() => {
-    if (autoSpeak && 'speechSynthesis' in window) {
-      window.speechSynthesis.cancel();
-      setIsSpeaking(false);
+    if (autoSpeak) {
+      stopActiveTtsPlayback();
     }
     setAutoSpeak((prev) => !prev);
-  }, [autoSpeak]);
+  }, [autoSpeak, stopActiveTtsPlayback]);
 
   const handleChangeVoiceGender = useCallback(
     (nextGender: VoiceGender) => {
+      stopActiveTtsPlayback();
+      if (geminiLiveRef.current) {
+        stopMicrophone();
+      }
+      if (nextGender !== voiceGender) {
+        const currentClean = (personality.companionName || '').trim();
+        if (currentClean) {
+          namesByGenderRef.current[voiceGender] = currentClean;
+        }
+      }
+      let nextName =
+        namesByGenderRef.current[nextGender] || (nextGender === 'male' ? 'Julian' : 'Elena');
+      if (nextGender === 'male' && ['elena', 'lumen', 'sofia', 'claire', 'maya', 'aria'].includes(nextName.toLowerCase())) {
+        nextName = 'Julian';
+      }
+      if (nextGender === 'female' && ['julian', 'marcus', 'daniel', 'oliver', 'liam'].includes(nextName.toLowerCase())) {
+        nextName = 'Elena';
+      }
+      namesByGenderRef.current[nextGender] = nextName;
+
       setVoiceGender(nextGender);
+      setLocalVoiceUri('auto');
+      let nextVoiceId = voiceName;
       const currentMatches = PREBUILT_VOICES.some(
         (v) => v.gender === nextGender && v.id.toLowerCase() === voiceName.toLowerCase()
       );
       if (!currentMatches) {
         const firstMatch = PREBUILT_VOICES.find((v) => v.gender === nextGender);
-        if (firstMatch) setVoiceName(firstMatch.id);
+        if (firstMatch) {
+          nextVoiceId = firstMatch.id;
+          setVoiceName(firstMatch.id);
+        }
+      }
+
+      setPersonality((prev) => ({
+        ...prev,
+        companionName: nextName,
+      }));
+      setMessages((prev) =>
+        prev.map((m) =>
+          m.id.startsWith('welcome-')
+            ? {
+                ...m,
+                text: `Welcome to ${businessProfile.companyName}! I am ${nextName}, your AI receptionist. How may I help you today?`,
+              }
+            : m
+        )
+      );
+
+      if (autoSpeak && nextGender !== voiceGender) {
+        setEmotionTag('SMILE');
+        setExpression('happy');
+        triggerMovement('nod');
+        void speakResponse(
+          `Hello, I am ${nextName}. How may I help you?`,
+          targetLanguage === 'auto' ? 'en' : targetLanguage,
+          { voiceName: nextVoiceId, voiceGender: nextGender, localVoiceUri: 'auto' }
+        );
       }
     },
-    [voiceName]
+    [
+      voiceGender,
+      voiceName,
+      personality.companionName,
+      businessProfile.companyName,
+      autoSpeak,
+      targetLanguage,
+      stopActiveTtsPlayback,
+      stopMicrophone,
+      triggerMovement,
+      speakResponse,
+    ]
+  );
+
+  const handleChangeVoiceName = useCallback(
+    (nextVoice: string) => {
+      stopActiveTtsPlayback();
+      if (geminiLiveRef.current) {
+        stopMicrophone();
+      }
+      setVoiceName(nextVoice);
+      if (autoSpeak) {
+        const activeName =
+          personality.companionName || (voiceGender === 'male' ? 'Julian' : 'Elena');
+        setEmotionTag('SMILE');
+        setExpression('happy');
+        triggerMovement('nod');
+        void speakResponse(
+          `Hello, I am ${activeName}. How may I help you?`,
+          targetLanguage === 'auto' ? 'en' : targetLanguage,
+          { voiceName: nextVoice, voiceGender }
+        );
+      }
+    },
+    [
+      autoSpeak,
+      personality.companionName,
+      voiceGender,
+      targetLanguage,
+      stopActiveTtsPlayback,
+      stopMicrophone,
+      triggerMovement,
+      speakResponse,
+    ]
+  );
+
+  const handleChangeLocalVoiceUri = useCallback(
+    (nextUri: string) => {
+      stopActiveTtsPlayback();
+      setLocalVoiceUri(nextUri);
+      if (autoSpeak) {
+        const activeName =
+          personality.companionName || (voiceGender === 'male' ? 'Julian' : 'Elena');
+        setEmotionTag('SMILE');
+        setExpression('happy');
+        triggerMovement('nod');
+        void speakResponse(
+          `Hello, I am ${activeName}. How may I help you?`,
+          targetLanguage === 'auto' ? 'en' : targetLanguage,
+          { localVoiceUri: nextUri }
+        );
+      }
+    },
+    [
+      autoSpeak,
+      personality.companionName,
+      voiceGender,
+      targetLanguage,
+      stopActiveTtsPlayback,
+      triggerMovement,
+      speakResponse,
+    ]
   );
 
   const handlePreviewVoice = useCallback(() => {
-    const sample = `Hello! Welcome to ${businessProfile.companyName}. I am ${personality.companionName || 'Elena'}, ready to assist you with rooms and reservations.`;
+    const activeName =
+      personality.companionName || (voiceGender === 'male' ? 'Julian' : 'Elena');
+    const sample = `Hello! I am ${activeName} at ${businessProfile.companyName}. How can I assist you today?`;
     setEmotionTag('SMILE');
     setExpressionIntensity(0.92);
     setExpression('happy');
@@ -2010,6 +2202,7 @@ export default function App() {
   }, [
     businessProfile.companyName,
     personality.companionName,
+    voiceGender,
     targetLanguage,
     triggerMovement,
     speakResponse,
@@ -2102,7 +2295,9 @@ export default function App() {
         voiceGender={voiceGender}
         onChangeVoiceGender={handleChangeVoiceGender}
         voiceName={voiceName}
-        onChangeVoiceName={setVoiceName}
+        onChangeVoiceName={handleChangeVoiceName}
+        localVoiceUri={localVoiceUri}
+        onChangeLocalVoiceUri={handleChangeLocalVoiceUri}
         onPreviewVoice={handlePreviewVoice}
         speechRecognitionMode={speechRecognitionMode}
         isMicActive={isMicActive}
@@ -2169,7 +2364,7 @@ export default function App() {
     <>
       <CustomerDeskView
         companyName={businessProfile.companyName}
-        receptionistName={personality.companionName || 'Elena'}
+        receptionistName={personality.companionName || (voiceGender === 'male' ? 'Julian' : 'Elena')}
         receptionistTitle={businessProfile.receptionistTitle}
         targetLanguage={targetLanguage}
         onChangeTargetLanguage={setTargetLanguage}

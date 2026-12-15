@@ -298,8 +298,8 @@ export function generateLocalRagReply(
     return {
       reply:
         detectedLang === 'tr'
-          ? `${companyName} otelimizde sizin için memnuniyetle oda rezervasyonu yapabilirim. Oda seçeneklerimiz: ${roomList}. Lütfen adınızı, tercih ettiğiniz odayı ve giriş/çıkış tarihlerinizi (YYYY-AA-GG) paylaşın.`
-          : `I would be delighted to reserve a room at ${companyName}. Our options are ${roomList}. Please share your full name, preferred room, and check-in/check-out dates (YYYY-MM-DD), or use the Bookings tab.`,
+          ? `Memnuniyetle oda ayırtabilirim (${roomList}). Adınızı, oda tercihini ve giriş/çıkış tarihlerini paylaşın.`
+          : `I can reserve a room for you (${roomList}). Please share your name, preferred room, and dates.`,
       detectedLanguage: detectedLang,
       robotExpression: 'curious',
       movementCue: 'lean_in',
@@ -317,8 +317,8 @@ export function generateLocalRagReply(
     return {
       reply:
         detectedLang === 'tr'
-          ? `Bu ayrıntıyı ${companyName} otel rehberinde bulamadım. Resepsiyondaki insan ekibimizle görüşmek ister misiniz?`
-          : `I could not find that exact detail in ${companyName}'s trained handbook. Would you like me to connect you with a human staff member at the front desk?`,
+          ? `Bu bilgi otel rehberimizde yok. Sizi resepsiyon ekibimize bağlayayım mı?`
+          : `I don't have that exact detail in our hotel guide. Would you like me to connect you with front-desk staff?`,
       detectedLanguage: detectedLang,
       robotExpression: 'empathetic',
       movementCue: 'tilt_left',
@@ -330,11 +330,17 @@ export function generateLocalRagReply(
     };
   }
 
-  // Strip markdown heading from the matched chunk for clean spoken output
-  const cleanSnippet = top.chunk.content
+  // Extract only the first 1-2 essential sentences so spoken replies stay brief and direct
+  const rawSnippet = top.chunk.content
     .replace(/^#+.*\n?/, '')
     .replace(/\n+/g, ' ')
+    .replace(/\s+/g, ' ')
     .trim();
+  const sentences = rawSnippet.match(/[^.!?]+[.!?]+/g);
+  let cleanSnippet = sentences ? sentences.slice(0, 2).join(' ').trim() : rawSnippet;
+  if (cleanSnippet.length > 180) {
+    cleanSnippet = `${cleanSnippet.slice(0, 177).replace(/\s+\S*$/, '')}.`;
+  }
 
   const isNegative =
     localEmo.emotion === 'stress' ||
@@ -342,10 +348,7 @@ export function generateLocalRagReply(
     localEmo.emotion === 'sadness';
 
   return {
-    reply:
-      detectedLang === 'tr'
-        ? `${cleanSnippet} ${companyName} otelimizde oda rezervasyonu yapmak veya başka bir konuda yardım almak isterseniz lütfen söyleyin.`
-        : `${cleanSnippet} Please let me know if you would like to reserve a room or need anything else at ${companyName}.`,
+    reply: cleanSnippet,
     detectedLanguage: detectedLang,
     robotExpression: isNegative ? 'empathetic' : 'happy',
     movementCue: isNegative ? 'lean_in' : 'nod',

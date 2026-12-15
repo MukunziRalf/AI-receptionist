@@ -21,6 +21,7 @@ export interface GeminiLiveCallbacks {
   onInputTranscript: (text: string) => void;
   onOutputTranscript: (text: string) => void;
   onExpression?: (emotion: string, intensity: number) => void;
+  onInterrupted?: () => void;
   onTurnComplete: (fullOutputText: string) => void;
   onError: (message: string) => void;
   onClose: () => void;
@@ -163,7 +164,8 @@ export class GeminiLiveClient {
             typeof msg.intensity === 'number' ? msg.intensity : 0.85
           );
         } else if (msg.type === 'interrupted') {
-          this.clearPlaybackQueue();
+          this.interruptPlayback();
+          this.callbacks.onInterrupted?.();
         } else if (msg.type === 'turnComplete') {
           const completed = this.outputBufferText.trim();
           this.outputBufferText = '';
@@ -193,8 +195,15 @@ export class GeminiLiveClient {
 
   sendText(text: string): void {
     if (this.ws && this.ws.readyState === WebSocket.OPEN && text.trim()) {
+      this.interruptPlayback();
       this.ws.send(JSON.stringify({ text: text.trim() }));
     }
+  }
+
+  interruptPlayback(): void {
+    this.clearPlaybackQueue();
+    this.outputBufferText = '';
+    this.callbacks.onAudioLevel(0, false);
   }
 
   private enqueuePcmChunk(base64Audio: string): void {
@@ -231,9 +240,7 @@ export class GeminiLiveClient {
       }
     }
     this.activeSources = [];
-    if (this.outputCtx) {
-      this.nextStartTime = this.outputCtx.currentTime;
-    }
+    this.nextStartTime = 0;
   }
 
   disconnect(): void {
