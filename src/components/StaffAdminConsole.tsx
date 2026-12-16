@@ -44,6 +44,7 @@ import { HardwarePipelinePanel } from './HardwarePipelinePanel';
 import { KnowledgeRagPanel } from './KnowledgeRagPanel';
 import { OfflineVoicePanel } from './OfflineVoicePanel';
 import { PersonalityPanel } from './PersonalityPanel';
+import { ReservationNotificationToast } from './ReservationNotificationToast';
 import { ReservationsPanel } from './ReservationsPanel';
 import { ThreeHumanAvatarStage } from './ThreeHumanAvatarStage';
 
@@ -65,6 +66,8 @@ interface StaffAdminConsoleProps {
   businessProfile: BusinessProfile;
   activeHotelRooms: HotelRoomType[];
   reservations: HotelReservation[];
+  latestBooking: HotelReservation | null;
+  onDismissBooking: () => void;
   onManualCreateReservation: (input: {
     guestName: string;
     roomType: string;
@@ -224,6 +227,12 @@ export const StaffAdminConsole: React.FC<StaffAdminConsoleProps> = (props) => {
 
   return (
     <div className="min-h-screen bg-[#07090E] text-slate-100 flex flex-col">
+      <ReservationNotificationToast
+        booking={props.latestBooking}
+        onDismiss={props.onDismissBooking}
+        onViewBookings={() => props.onChangeSection('bookings')}
+        variant="staff"
+      />
       {/* Staff Back-Office Header */}
       <header className="flex flex-wrap items-center justify-between gap-4 px-6 py-3.5 border-b border-[#1E2636] bg-[#07090E]">
         <div className="flex items-center gap-2.5 shrink-0">

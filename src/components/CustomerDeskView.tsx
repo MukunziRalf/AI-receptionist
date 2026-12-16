@@ -1,6 +1,5 @@
 import React, { useEffect, useState } from 'react';
 import {
-  CalendarCheck2,
   Globe,
   Lock,
   Maximize2,
@@ -20,6 +19,7 @@ import {
 } from '../types/companion';
 import type { ReceptionistEmotionTag, VisemeCode } from '../utils/visemeEngine';
 import type { PortraitLandmarks } from '../utils/portraitAnimator';
+import { ReservationNotificationToast } from './ReservationNotificationToast';
 import { ThreeHumanAvatarStage } from './ThreeHumanAvatarStage';
 
 interface CustomerDeskViewProps {
@@ -227,30 +227,11 @@ export const CustomerDeskView: React.FC<CustomerDeskViewProps> = ({
           </div>
         )}
 
-        {latestBooking && (
-          <div className="px-5 py-3.5 bg-emerald-500/10 border border-emerald-500/35 rounded-lg flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-start gap-3 text-emerald-100">
-              <CalendarCheck2 className="w-5 h-5 text-emerald-400 shrink-0 mt-0.5" />
-              <div className="text-sm">
-                <div className="font-semibold">
-                  Reservation Confirmed · Code {latestBooking.confirmationCode}
-                </div>
-                <div className="text-xs text-emerald-200/80 mt-0.5">
-                  {latestBooking.guestName} · {latestBooking.roomType} ·{' '}
-                  {latestBooking.checkInDate} to {latestBooking.checkOutDate} · Estimated total $
-                  {latestBooking.totalEstimate}
-                </div>
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={onDismissBooking}
-              className="px-3 py-1.5 text-xs font-medium text-emerald-200 bg-emerald-500/15 hover:bg-emerald-500/25 rounded transition-colors"
-            >
-              Done
-            </button>
-          </div>
-        )}
+        <ReservationNotificationToast
+          booking={latestBooking}
+          onDismiss={onDismissBooking}
+          variant="customer"
+        />
 
         <ThreeHumanAvatarStage
           receptionistName={receptionistName}

@@ -350,21 +350,67 @@ export function startSpeechRecognition(
   }
 
   let manuallyStopped = false;
+  let lastInterim = '';
+  let lastEmittedText = '';
+  let lastEmittedAt = 0;
+  let silenceFlushTimer: number | null = null;
+
+  const clearFlushTimer = () => {
+    if (silenceFlushTimer !== null) {
+      window.clearTimeout(silenceFlushTimer);
+      silenceFlushTimer = null;
+    }
+  };
+
+  const emitFinalOnce = (raw: string) => {
+    const clean = raw.trim();
+    if (!clean) return;
+    const now = Date.now();
+    if (clean === lastEmittedText && now - lastEmittedAt < 2500) {
+      return;
+    }
+    lastEmittedText = clean;
+    lastEmittedAt = now;
+    lastInterim = '';
+    onFinal(clean);
+  };
 
   recognition.onresult = (event) => {
+    clearFlushTimer();
     let interim = '';
     for (let i = event.resultIndex; i < event.results.length; i++) {
       const result = event.results[i];
       const transcript = result[0]?.transcript ?? '';
       if (result.isFinal) {
         if (transcript.trim()) {
-          onFinal(transcript.trim());
+          emitFinalOnce(transcript);
         }
       } else {
         interim += transcript;
       }
     }
+    const cleanInterim = interim.trim();
+    lastInterim = cleanInterim;
     onInterim(interim);
+
+    // Trigger rapid end-of-utterance flush if guest stops speaking after >= 2 words
+    if (cleanInterim.split(/\s+/).length >= 2 && cleanInterim.length >= 6) {
+      silenceFlushTimer = window.setTimeout(() => {
+        if (!manuallyStopped && lastInterim === cleanInterim) {
+          const toFlush = lastInterim;
+          try {
+            recognition.stop();
+          } catch {
+            // Fallback if stop fails
+          }
+          window.setTimeout(() => {
+            if (!manuallyStopped && lastInterim === toFlush && lastEmittedText !== toFlush) {
+              emitFinalOnce(toFlush);
+            }
+          }, 220);
+        }
+      }, 850);
+    }
   };
 
   recognition.onerror = (ev) => {
@@ -376,7 +422,11 @@ export function startSpeechRecognition(
   };
 
   recognition.onend = () => {
+    clearFlushTimer();
     if (!manuallyStopped) {
+      if (lastInterim.length >= 6 && lastInterim.split(/\s+/).length >= 2) {
+        emitFinalOnce(lastInterim);
+      }
       try {
         recognition.start();
       } catch {
@@ -394,6 +444,7 @@ export function startSpeechRecognition(
   return {
     stop: () => {
       manuallyStopped = true;
+      clearFlushTimer();
       try {
         recognition.stop();
       } catch {
@@ -416,6 +467,8 @@ if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
   };
 }
 
+const lockedAutoVoiceByKey = new Map<string, string>();
+
 export function speakLocally(
   text: string,
   locale: string,
@@ -436,11 +489,12 @@ export function speakLocally(
   const utterance = new SpeechSynthesisUtterance(text);
   utterance.lang = locale;
 
-  const voices = window.speechSynthesis.getVoices();
+  const voices = [...window.speechSynthesis.getVoices()].sort((a, b) =>
+    a.voiceURI.localeCompare(b.voiceURI)
+  );
   const langPrefix = locale.split('-')[0].toLowerCase();
   const langVoices = voices.filter((v) => v.lang.toLowerCase().startsWith(langPrefix));
-  const pool = langVoices.length > 0 ? langVoices : voices;
-  const exactLocale = pool.filter((v) => v.lang.toLowerCase() === locale.toLowerCase());
+  const exactLocale = langVoices.filter((v) => v.lang.toLowerCase() === locale.toLowerCase());
 
   const matchesRequestedGender = (v: SpeechSynthesisVoice) =>
     voiceGender === 'female'
@@ -449,28 +503,43 @@ export function speakLocally(
 
   let chosenVoice: SpeechSynthesisVoice | undefined;
 
+  // 1. Exact admin-selected browser/device voice always wins
   if (preferredLocalVoiceURI && preferredLocalVoiceURI !== 'auto') {
     chosenVoice = voices.find((v) => v.voiceURI === preferredLocalVoiceURI);
   }
 
+  // 2. Reuse locked voice for the exact same (gender, preset, language) so voice never flips mid-session
+  const lockKey = `${voiceGender}:${(voicePresetId || 'default').toLowerCase()}:${langPrefix}`;
+  if (!chosenVoice) {
+    const lockedUri = lockedAutoVoiceByKey.get(lockKey);
+    if (lockedUri) {
+      chosenVoice = voices.find((v) => v.voiceURI === lockedUri);
+    }
+  }
+
+  // 3. Deterministically pick matching-gender voice (same language first, then any locale before crossing gender)
   const explicitGenderMatches = [
     ...exactLocale.filter(matchesRequestedGender),
-    ...pool.filter(
+    ...langVoices.filter(
       (v) => matchesRequestedGender(v) && !exactLocale.some((ev) => ev.voiceURI === v.voiceURI)
     ),
   ];
 
-  if (!chosenVoice && explicitGenderMatches.length > 0) {
-    // Spread studio preset selection across distinct device voices of the same gender when available
+  const fallbackGenderAllLocales =
+    explicitGenderMatches.length > 0
+      ? explicitGenderMatches
+      : voices.filter(matchesRequestedGender);
+
+  if (!chosenVoice && fallbackGenderAllLocales.length > 0) {
     let idx = 0;
-    if (voicePresetId && explicitGenderMatches.length > 1) {
+    if (voicePresetId && fallbackGenderAllLocales.length > 1) {
       let hash = 0;
       for (let i = 0; i < voicePresetId.length; i++) {
         hash = (hash * 31 + voicePresetId.charCodeAt(i)) >>> 0;
       }
-      idx = hash % explicitGenderMatches.length;
+      idx = hash % fallbackGenderAllLocales.length;
     }
-    chosenVoice = explicitGenderMatches[idx];
+    chosenVoice = fallbackGenderAllLocales[idx];
   }
 
   const explicitGenderVoice = Boolean(
@@ -478,19 +547,25 @@ export function speakLocally(
   );
 
   if (!chosenVoice) {
+    const pool = langVoices.length > 0 ? langVoices : voices;
     chosenVoice =
       voiceGender === 'female'
         ? exactLocale.find((v) => !MALE_VOICE_HINTS.test(v.name)) ||
-          pool.find((v) => !MALE_VOICE_HINTS.test(v.name))
+          pool.find((v) => !MALE_VOICE_HINTS.test(v.name)) ||
+          voices.find((v) => !MALE_VOICE_HINTS.test(v.name))
         : exactLocale.find((v) => !FEMALE_VOICE_HINTS.test(v.name)) ||
-          pool.find((v) => !FEMALE_VOICE_HINTS.test(v.name));
+          pool.find((v) => !FEMALE_VOICE_HINTS.test(v.name)) ||
+          voices.find((v) => !FEMALE_VOICE_HINTS.test(v.name));
   }
 
-  if (!chosenVoice && pool.length > 0) {
-    chosenVoice = pool[0];
+  if (!chosenVoice && voices.length > 0) {
+    chosenVoice = langVoices[0] || voices[0];
   }
 
   if (chosenVoice) {
+    if (!preferredLocalVoiceURI || preferredLocalVoiceURI === 'auto') {
+      lockedAutoVoiceByKey.set(lockKey, chosenVoice.voiceURI);
+    }
     utterance.voice = chosenVoice;
     utterance.lang = chosenVoice.lang || locale;
   }

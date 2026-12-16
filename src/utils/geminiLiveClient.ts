@@ -15,12 +15,23 @@ export interface GeminiLiveSessionConfig {
   voiceGender?: 'female' | 'male';
 }
 
+export interface GeminiLiveBookingDraft {
+  shouldBook: boolean;
+  guestName: string;
+  roomType: string;
+  checkInDate: string;
+  checkOutDate: string;
+  guests?: number;
+  specialRequests?: string;
+}
+
 export interface GeminiLiveCallbacks {
   onReady: () => void;
   onAudioLevel: (jawOpen01: number, isSpeaking: boolean) => void;
   onInputTranscript: (text: string) => void;
   onOutputTranscript: (text: string) => void;
   onExpression?: (emotion: string, intensity: number) => void;
+  onReservation?: (booking: GeminiLiveBookingDraft) => void;
   onInterrupted?: () => void;
   onTurnComplete: (fullOutputText: string) => void;
   onError: (message: string) => void;
@@ -178,6 +189,7 @@ export class GeminiLiveClient {
           text?: string;
           emotion?: string;
           intensity?: number;
+          booking?: GeminiLiveBookingDraft;
           error?: string;
         };
         if (msg.type === 'ready') {
@@ -194,6 +206,8 @@ export class GeminiLiveClient {
             msg.emotion,
             typeof msg.intensity === 'number' ? msg.intensity : 0.85
           );
+        } else if (msg.type === 'reservation' && msg.booking?.shouldBook) {
+          this.callbacks.onReservation?.(msg.booking);
         } else if (msg.type === 'interrupted') {
           this.interruptPlayback();
           this.callbacks.onInterrupted?.();

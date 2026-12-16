@@ -67,6 +67,7 @@ import {
 } from './utils/arkitBlendshapes';
 import type { PythonBackendHealth } from './components/Audio2FacePanel';
 import { CustomerDeskView } from './components/CustomerDeskView';
+import { playReservationChime } from './components/ReservationNotificationToast';
 import { StaffAdminConsole, type StaffSection } from './components/StaffAdminConsole';
 import { StaffPinModal } from './components/StaffPinModal';
 import { GeminiLiveClient } from './utils/geminiLiveClient';
@@ -342,6 +343,8 @@ export default function App() {
   const ttsRafRef = useRef<number>(0);
   const ttsAbortRef = useRef<AbortController | null>(null);
   const ttsCooldownUntilRef = useRef<number>(0);
+  const ttsSessionPinnedLocalRef = useRef<boolean>(false);
+  const chatCooldownUntilRef = useRef<number>(0);
   const lastForegroundVoiceAtRef = useRef<number>(0);
   const foregroundSamplesSeenRef = useRef<boolean>(false);
   const chatAbortRef = useRef<AbortController | null>(null);
@@ -394,20 +397,31 @@ export default function App() {
   }, [trainedCommands]);
 
   useEffect(() => {
-    localStorage.setItem(
-      STORAGE_KEYS.settings,
-      JSON.stringify({
-        targetLanguage,
-        processingMode,
-        voiceEngine,
-        voiceGender,
-        voiceName,
-        localVoiceUri,
-        autoSpeak,
-        ragEnabled,
-      })
-    );
-  }, [targetLanguage, processingMode, voiceEngine, voiceGender, voiceName, localVoiceUri, autoSpeak, ragEnabled]);
+    const nextSettings = {
+      targetLanguage,
+      processingMode,
+      voiceEngine,
+      voiceGender,
+      voiceName,
+      localVoiceUri,
+      autoSpeak,
+      ragEnabled,
+    };
+    localStorage.setItem(STORAGE_KEYS.settings, JSON.stringify(nextSettings));
+    try {
+      if (typeof window !== 'undefined' && 'BroadcastChannel' in window) {
+        const ch = new BroadcastChannel('ai_receptionist_reservations');
+        ch.postMessage({
+          type: 'settings_updated',
+          settings: nextSettings,
+          companionName: personality.companionName,
+        });
+        ch.close();
+      }
+    } catch {
+      // BroadcastChannel optional
+    }
+  }, [targetLanguage, processingMode, voiceEngine, voiceGender, voiceName, localVoiceUri, autoSpeak, ragEnabled, personality.companionName]);
 
   useEffect(() => {
     localStorage.setItem(STORAGE_KEYS.business, JSON.stringify(businessProfile));
@@ -416,6 +430,115 @@ export default function App() {
   useEffect(() => {
     localStorage.setItem(STORAGE_KEYS.reservations, JSON.stringify(reservations));
   }, [reservations]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    let channel: BroadcastChannel | null = null;
+    try {
+      if ('BroadcastChannel' in window) {
+        channel = new BroadcastChannel('ai_receptionist_reservations');
+        channel.onmessage = (
+          evt: MessageEvent<{
+            type?: string;
+            booking?: HotelReservation;
+            settings?: {
+              targetLanguage?: string;
+              processingMode?: ProcessingMode;
+              voiceEngine?: VoiceOutputEngine;
+              voiceGender?: VoiceGender;
+              voiceName?: string;
+              localVoiceUri?: string;
+              autoSpeak?: boolean;
+              ragEnabled?: boolean;
+            };
+            companionName?: string;
+          }>
+        ) => {
+          if (evt.data?.type === 'reservation_finalized' && evt.data.booking) {
+            const incoming = evt.data.booking;
+            setReservations((prev) =>
+              prev.some((r) => r.id === incoming.id) ? prev : [incoming, ...prev]
+            );
+            setLatestBooking(incoming);
+            playReservationChime();
+          } else if (evt.data?.type === 'settings_updated' && evt.data.settings) {
+            const s = evt.data.settings;
+            if (s.voiceGender) setVoiceGender(s.voiceGender);
+            if (s.voiceName) setVoiceName(s.voiceName);
+            if (typeof s.localVoiceUri === 'string') setLocalVoiceUri(s.localVoiceUri);
+            if (s.voiceEngine) setVoiceEngine(s.voiceEngine);
+            if (s.processingMode) setProcessingMode(s.processingMode);
+            if (s.targetLanguage) setTargetLanguage(s.targetLanguage);
+            if (typeof s.autoSpeak === 'boolean') setAutoSpeak(s.autoSpeak);
+            if (evt.data.companionName) {
+              setPersonality((prev) =>
+                prev.companionName === evt.data.companionName
+                  ? prev
+                  : { ...prev, companionName: evt.data.companionName! }
+              );
+            }
+          }
+        };
+      }
+    } catch {
+      // BroadcastChannel optional
+    }
+
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === STORAGE_KEYS.reservations && e.newValue) {
+        try {
+          const next = JSON.parse(e.newValue) as HotelReservation[];
+          if (Array.isArray(next)) {
+            setReservations((prev) => {
+              const newest = next.find((item) => !prev.some((p) => p.id === item.id));
+              if (newest) {
+                setLatestBooking(newest);
+                playReservationChime();
+              }
+              return next;
+            });
+          }
+        } catch {
+          // Ignore malformed storage payload
+        }
+      } else if (e.key === STORAGE_KEYS.settings && e.newValue) {
+        try {
+          const s = JSON.parse(e.newValue) as {
+            targetLanguage?: string;
+            processingMode?: ProcessingMode;
+            voiceEngine?: VoiceOutputEngine;
+            voiceGender?: VoiceGender;
+            voiceName?: string;
+            localVoiceUri?: string;
+            autoSpeak?: boolean;
+          };
+          if (s.voiceGender) setVoiceGender(s.voiceGender);
+          if (s.voiceName) setVoiceName(s.voiceName);
+          if (typeof s.localVoiceUri === 'string') setLocalVoiceUri(s.localVoiceUri);
+          if (s.voiceEngine) setVoiceEngine(s.voiceEngine);
+          if (s.processingMode) setProcessingMode(s.processingMode);
+          if (s.targetLanguage) setTargetLanguage(s.targetLanguage);
+          if (typeof s.autoSpeak === 'boolean') setAutoSpeak(s.autoSpeak);
+        } catch {
+          // Ignore malformed storage payload
+        }
+      } else if (e.key === STORAGE_KEYS.personality && e.newValue) {
+        try {
+          const p = JSON.parse(e.newValue) as PersonalityTraits;
+          if (p && typeof p.companionName === 'string') {
+            setPersonality(p);
+          }
+        } catch {
+          // Ignore malformed storage payload
+        }
+      }
+    };
+    window.addEventListener('storage', onStorage);
+    return () => {
+      window.removeEventListener('storage', onStorage);
+      channel?.close();
+    };
+  }, []);
 
   useEffect(() => {
     localStorage.setItem(
@@ -626,12 +749,18 @@ export default function App() {
         return;
       }
 
+      const effectiveLangCode = targetLanguage !== 'auto' ? targetLanguage : langCode;
       const langMeta =
-        SUPPORTED_LANGUAGES.find((l) => l.code === langCode) ||
+        SUPPORTED_LANGUAGES.find((l) => l.code === effectiveLangCode) ||
         SUPPORTED_LANGUAGES.find((l) => l.code === targetLanguage) ||
         SUPPORTED_LANGUAGES[1];
 
-      const effectiveEngine = processingMode === 'offline' ? 'local' : voiceEngine;
+      const effectiveEngine =
+        processingMode === 'offline' ||
+        activeLocalVoiceUri !== 'auto' ||
+        ttsSessionPinnedLocalRef.current
+          ? 'local'
+          : voiceEngine;
       const ttsStart = performance.now();
       setPipelineStage('voice_tts');
 
@@ -652,7 +781,7 @@ export default function App() {
       ) {
         const controller = new AbortController();
         ttsAbortRef.current = controller;
-        const timeoutId = window.setTimeout(() => controller.abort(), 3500);
+        const timeoutId = window.setTimeout(() => controller.abort(), 1800);
         try {
           const res = await fetch('/api/companion/tts', {
             method: 'POST',
@@ -666,10 +795,14 @@ export default function App() {
           });
           window.clearTimeout(timeoutId);
           if (res.status === 429) {
-            ttsCooldownUntilRef.current = Date.now() + 60_000;
+            ttsCooldownUntilRef.current = Date.now() + 180_000;
+            ttsSessionPinnedLocalRef.current = true;
             throw new Error('Cloud TTS quota reached');
           }
-          if (!res.ok) throw new Error('Cloud TTS unavailable');
+          if (!res.ok) {
+            ttsSessionPinnedLocalRef.current = true;
+            throw new Error('Cloud TTS unavailable');
+          }
           const data = (await res.json()) as { audioBase64?: string };
           if (controller.signal.aborted) return;
 
@@ -759,6 +892,7 @@ export default function App() {
           }
         } catch {
           window.clearTimeout(timeoutId);
+          ttsSessionPinnedLocalRef.current = true;
           setLiveAudioJawOpen(0);
           setIsAudioDriven(false);
           setIsSpeaking(false);
@@ -801,6 +935,20 @@ export default function App() {
     ]
   );
 
+  const broadcastFinalizedBooking = useCallback((record: HotelReservation) => {
+    setLatestBooking(record);
+    playReservationChime();
+    try {
+      if (typeof window !== 'undefined' && 'BroadcastChannel' in window) {
+        const ch = new BroadcastChannel('ai_receptionist_reservations');
+        ch.postMessage({ type: 'reservation_finalized', booking: record });
+        ch.close();
+      }
+    } catch {
+      // Ignore broadcast errors
+    }
+  }, []);
+
   const commitReservationFromDraft = useCallback(
     (
       draft: {
@@ -837,11 +985,14 @@ export default function App() {
       });
 
       setReservations((prev) => [record, ...prev]);
-      setLatestBooking(record);
+      broadcastFinalizedBooking(record);
       return record;
     },
-    [businessProfile.companyName, activeHotelRooms]
+    [businessProfile.companyName, activeHotelRooms, broadcastFinalizedBooking]
   );
+
+  const commitReservationRef = useRef(commitReservationFromDraft);
+  commitReservationRef.current = commitReservationFromDraft;
 
   const sendMessage = useCallback(
     async (rawText: string) => {
@@ -982,100 +1133,126 @@ export default function App() {
           } else {
             void speakResponse(finalReply, companionMsg.languageCode);
           }
-        } else if (processingMode === 'offline') {
-          const localResult = ragEnabled
-            ? generateLocalRagReply(
-                text,
-                businessProfile.companyName,
-                retrievedChunks,
-                targetLanguage,
-                activeHotelRooms
-              )
-            : generateLocalOfflineReply(
-                text,
-                targetLanguage,
-                personality,
-                localEmo
+        } else {
+          const emitLocalFallback = () => {
+            const recentUserTexts = messages
+              .filter((m) => m.role === 'user')
+              .slice(-4)
+              .map((m) => m.text);
+            const fallbackResult = ragEnabled
+              ? generateLocalRagReply(
+                  text,
+                  businessProfile.companyName,
+                  retrievedChunks,
+                  targetLanguage,
+                  activeHotelRooms,
+                  recentUserTexts
+                )
+              : generateLocalOfflineReply(text, targetLanguage, personality, localEmo);
+
+            setTimings((prev) => ({
+              ...prev,
+              llmLastMs: Math.round(performance.now() - llmStart),
+            }));
+
+            let fallbackText = fallbackResult.reply;
+            if (fallbackResult.reservationBooking?.shouldBook) {
+              const booked = commitReservationFromDraft(
+                fallbackResult.reservationBooking,
+                'ai_receptionist'
               );
-
-          setTimings((prev) => ({
-            ...prev,
-            llmLastMs: Math.round(performance.now() - llmStart),
-          }));
-
-          let finalReply = localResult.reply;
-          if (localResult.reservationBooking?.shouldBook) {
-            const booked = commitReservationFromDraft(
-              localResult.reservationBooking,
-              'ai_receptionist'
-            );
-            if (booked) {
-              finalReply = `${finalReply} Your confirmation code is ${booked.confirmationCode} (estimated total $${booked.totalEstimate} for ${booked.nights} ${booked.nights === 1 ? 'night' : 'nights'}).`;
+              if (booked) {
+                fallbackText = `${fallbackText} Confirmation code: ${booked.confirmationCode} (estimated total $${booked.totalEstimate} for ${booked.nights} ${booked.nights === 1 ? 'night' : 'nights'}).`;
+              }
             }
-          }
 
-          const nextTag: ReceptionistEmotionTag =
-            localResult.emotionTag ??
-            (localResult.robotExpression === 'empathetic' ? 'EMPATHETIC' : 'SMILE');
-          setEmotionTag(nextTag);
+            const nextTag: ReceptionistEmotionTag =
+              fallbackResult.emotionTag ??
+              (fallbackResult.robotExpression === 'empathetic' ? 'EMPATHETIC' : 'SMILE');
+            setEmotionTag(nextTag);
 
-          const companionMsg: CompanionMessage = {
-            id: `bot-${Date.now()}`,
-            role: 'companion',
-            text: finalReply,
-            languageCode: localResult.detectedLanguage,
-            timestamp: Date.now(),
-            expression: localResult.robotExpression,
-            movement: localResult.movementCue,
-            processingSource: 'local_offline',
+            const companionMsg: CompanionMessage = {
+              id: `bot-${Date.now()}`,
+              role: 'companion',
+              text: fallbackText,
+              languageCode: fallbackResult.detectedLanguage,
+              timestamp: Date.now(),
+              expression: fallbackResult.robotExpression,
+              movement: fallbackResult.movementCue,
+              processingSource: 'local_offline',
+            };
+
+            setMessages((prev) => [...prev, companionMsg]);
+            setExpression(fallbackResult.robotExpression);
+            triggerMovement(fallbackResult.movementCue);
+            void speakResponse(fallbackText, fallbackResult.detectedLanguage);
           };
 
-          setMessages((prev) => [...prev, companionMsg]);
-          setExpression(localResult.robotExpression);
-          triggerMovement(localResult.movementCue);
-          void speakResponse(finalReply, localResult.detectedLanguage);
-        } else {
-          const response = await fetch('/api/companion/chat', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            signal: chatController.signal,
-            body: JSON.stringify({
-              message: text,
-              targetLanguage,
-              voiceGender,
-              personality,
-              currentLocalEmotion: {
-                emotion: localEmo.emotion,
-                valence: localEmo.valence,
-                arousal: localEmo.arousal,
-                note: localEmo.note,
-              },
-              history: messages.slice(-4).map((m) => ({
-                role: m.role,
-                text: m.text,
-              })),
-              receptionistContext: ragEnabled
-                ? {
-                    enabled: true,
-                    companyName: businessProfile.companyName,
-                    receptionistTitle: businessProfile.receptionistTitle,
-                    todayDate: new Date().toISOString().slice(0, 10),
-                    hotelRooms: businessProfile.industry === 'hotel' ? activeHotelRooms : [],
-                    fullHotelGuide: businessProfile.rawDocument,
-                    retrievedChunks: retrievedChunks.map((r) => ({
-                      title: r.chunk.title,
-                      content: r.chunk.content,
-                      score: r.score,
-                    })),
-                  }
-                : undefined,
-            }),
-          });
+          if (processingMode === 'offline' || Date.now() < chatCooldownUntilRef.current) {
+            emitLocalFallback();
+            return;
+          }
+
+          const fetchController = new AbortController();
+          let timedOut = false;
+          const onUserCancel = () => fetchController.abort();
+          chatController.signal.addEventListener('abort', onUserCancel, { once: true });
+          const chatTimeoutId = window.setTimeout(() => {
+            timedOut = true;
+            fetchController.abort();
+          }, 3200);
+
+          let response: Response;
+          try {
+            response = await fetch('/api/companion/chat', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              signal: fetchController.signal,
+              body: JSON.stringify({
+                message: text,
+                targetLanguage,
+                voiceGender,
+                personality,
+                currentLocalEmotion: {
+                  emotion: localEmo.emotion,
+                  valence: localEmo.valence,
+                  arousal: localEmo.arousal,
+                  note: localEmo.note,
+                },
+                history: messages.slice(-4).map((m) => ({
+                  role: m.role,
+                  text: m.text,
+                })),
+                receptionistContext: ragEnabled
+                  ? {
+                      enabled: true,
+                      companyName: businessProfile.companyName,
+                      receptionistTitle: businessProfile.receptionistTitle,
+                      todayDate: new Date().toISOString().slice(0, 10),
+                      hotelRooms: businessProfile.industry === 'hotel' ? activeHotelRooms : [],
+                      fullHotelGuide: businessProfile.rawDocument,
+                      retrievedChunks: retrievedChunks.map((r) => ({
+                        title: r.chunk.title,
+                        content: r.chunk.content,
+                        score: r.score,
+                      })),
+                    }
+                  : undefined,
+              }),
+            });
+          } catch (fetchErr: unknown) {
+            window.clearTimeout(chatTimeoutId);
+            chatController.signal.removeEventListener('abort', onUserCancel);
+            if (chatController.signal.aborted && !timedOut) return;
+            emitLocalFallback();
+            return;
+          }
+          window.clearTimeout(chatTimeoutId);
+          chatController.signal.removeEventListener('abort', onUserCancel);
 
           if (chatController.signal.aborted) return;
           const data = await response.json();
           if (!response.ok) {
-            // Seamless automatic failover to local hotel receptionist RAG on quota OR high-demand 503 spikes
             const errStr = String(data.error || '');
             if (
               response.status === 429 ||
@@ -1085,47 +1262,10 @@ export default function App() {
               data.code === 'HIGH_DEMAND' ||
               /high demand|unavailable|overloaded|quota/i.test(errStr)
             ) {
-              const fallbackResult = ragEnabled
-                ? generateLocalRagReply(
-                    text,
-                    businessProfile.companyName,
-                    retrievedChunks,
-                    targetLanguage,
-                    activeHotelRooms
-                  )
-                : generateLocalOfflineReply(text, targetLanguage, personality, localEmo);
-
-              let fallbackText = fallbackResult.reply;
-              if (fallbackResult.reservationBooking?.shouldBook) {
-                const booked = commitReservationFromDraft(
-                  fallbackResult.reservationBooking,
-                  'ai_receptionist'
-                );
-                if (booked) {
-                  fallbackText = `${fallbackText} Confirmation code: ${booked.confirmationCode} (estimated total $${booked.totalEstimate} for ${booked.nights} ${booked.nights === 1 ? 'night' : 'nights'}).`;
-                }
+              if (response.status === 429 || data.code === 'QUOTA_EXHAUSTED') {
+                chatCooldownUntilRef.current = Date.now() + 180_000;
               }
-
-              const nextTag: ReceptionistEmotionTag =
-                fallbackResult.emotionTag ??
-                (fallbackResult.robotExpression === 'empathetic' ? 'EMPATHETIC' : 'SMILE');
-              setEmotionTag(nextTag);
-
-              const companionMsg: CompanionMessage = {
-                id: `bot-${Date.now()}`,
-                role: 'companion',
-                text: fallbackText,
-                languageCode: fallbackResult.detectedLanguage,
-                timestamp: Date.now(),
-                expression: fallbackResult.robotExpression,
-                movement: fallbackResult.movementCue,
-                processingSource: 'local_offline',
-              };
-
-              setMessages((prev) => [...prev, companionMsg]);
-              setExpression(fallbackResult.robotExpression);
-              triggerMovement(fallbackResult.movementCue);
-              void speakResponse(fallbackText, fallbackResult.detectedLanguage);
+              emitLocalFallback();
               return;
             }
             const rawErr = String(data.error || `Server error (${response.status})`);
@@ -1381,6 +1521,9 @@ export default function App() {
             } else {
               setExpression('neutral');
             }
+          },
+          onReservation: (booking) => {
+            commitReservationRef.current(booking, 'ai_receptionist');
           },
           onInterrupted: () => {
             liveReplyIdRef.current = null;
@@ -2029,7 +2172,7 @@ export default function App() {
       bookedVia: 'desk_form',
     });
     setReservations((prev) => [record, ...prev]);
-    setLatestBooking(record);
+    broadcastFinalizedBooking(record);
     setEmotionTag('SMILE');
     setExpression('happy');
     triggerMovement('nod');
@@ -2106,6 +2249,7 @@ export default function App() {
 
       setVoiceGender(nextGender);
       setLocalVoiceUri('auto');
+      ttsSessionPinnedLocalRef.current = false;
       let nextVoiceId = voiceName;
       const currentMatches = PREBUILT_VOICES.some(
         (v) => v.gender === nextGender && v.id.toLowerCase() === voiceName.toLowerCase()
@@ -2164,7 +2308,10 @@ export default function App() {
       if (geminiLiveRef.current) {
         stopMicrophone();
       }
+      ttsSessionPinnedLocalRef.current = false;
+      ttsCooldownUntilRef.current = 0;
       setVoiceName(nextVoice);
+      setLocalVoiceUri('auto');
       if (autoSpeak) {
         const activeName =
           personality.companionName || (voiceGender === 'male' ? 'Julian' : 'Elena');
@@ -2174,7 +2321,7 @@ export default function App() {
         void speakResponse(
           `Hello, I am ${activeName}. How may I help you?`,
           targetLanguage === 'auto' ? 'en' : targetLanguage,
-          { voiceName: nextVoice, voiceGender }
+          { voiceName: nextVoice, voiceGender, localVoiceUri: 'auto' }
         );
       }
     },
@@ -2268,6 +2415,8 @@ export default function App() {
         businessProfile={businessProfile}
         activeHotelRooms={activeHotelRooms}
         reservations={reservations}
+        latestBooking={latestBooking}
+        onDismissBooking={() => setLatestBooking(null)}
         onManualCreateReservation={handleManualCreateReservation}
         onCancelReservation={(id) =>
           setReservations((prev) =>
@@ -2319,7 +2468,11 @@ export default function App() {
         processingMode={processingMode}
         onChangeProcessingMode={setProcessingMode}
         voiceEngine={voiceEngine}
-        onChangeVoiceEngine={setVoiceEngine}
+        onChangeVoiceEngine={(engine) => {
+          ttsSessionPinnedLocalRef.current = false;
+          ttsCooldownUntilRef.current = 0;
+          setVoiceEngine(engine);
+        }}
         voiceGender={voiceGender}
         onChangeVoiceGender={handleChangeVoiceGender}
         voiceName={voiceName}

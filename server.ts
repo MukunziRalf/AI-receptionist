@@ -276,7 +276,7 @@ function extractApiErrorInfo(error: unknown): { status: number; message: string;
                   .join('\n\n')
               : 'No matching sections retrieved.',
             receptionistContext.fullHotelGuide
-              ? `COMPLETE HOTEL HANDBOOK REFERENCE:\n${receptionistContext.fullHotelGuide.slice(0, 2400)}`
+              ? `HOTEL HANDBOOK SUMMARY:\n${receptionistContext.fullHotelGuide.slice(0, 1400)}`
               : '',
           ]
             .filter(Boolean)
@@ -288,10 +288,10 @@ function extractApiErrorInfo(error: unknown): { status: number; message: string;
       const systemInstruction = [
         receptionistContext?.enabled
           ? [
-              `You are ${personality.companionName || 'Elena'}, a warm, poised ${personaGenderLabel} ${receptionistContext.receptionistTitle || 'hotel front-desk receptionist'} for ${receptionistContext.companyName}.`,
-              `Match your conversational tone, greetings, and style naturally to a ${personaGenderLabel} hospitality concierge.`,
-              `Answer guest questions accurately using ONLY the trained hotel knowledge base and room catalog provided below. Never invent room prices, amenities, or policies not present in the context.`,
-              `If a guest asks something outside the trained hotel knowledge, politely apologize and offer to connect them with a human front-desk staff member.`,
+              `You are ${personality.companionName || 'Elena'}, a warm, quick-thinking ${personaGenderLabel} ${receptionistContext.receptionistTitle || 'hotel front-desk receptionist'} for ${receptionistContext.companyName}.`,
+              `Match your conversational tone naturally to a ${personaGenderLabel} hospitality concierge.`,
+              `Use the trained hotel knowledge base and room catalog below for all hotel-specific facts (exact room prices, hours, Wi-Fi, policies). Never invent fake hotel prices or hotel policies.`,
+              `For general, everyday, travel, or practical customer questions not covered by the hotel guide, use practical common sense and helpful hospitality judgment to answer directly—do NOT robotically say "that is not in my guide" when common sense answers the question (e.g., taxis/rideshares, chargers/adapters, luggage help, local essentials, weather, wake-up calls, directions, math, or general questions). Only offer a human staff member when physical or account intervention is required (e.g., issuing a physical keycard, billing disputes, or room repairs).`,
               `HOTEL RESERVATION BOOKING PROTOCOL:`,
               `- You CAN directly book room reservations for guests!`,
               `- Only set reservationBooking.shouldBook = true when the guest wants to book AND you know: (1) guestName, (2) roomType (matched to one of the hotel rooms), (3) checkInDate (YYYY-MM-DD), and (4) checkOutDate (YYYY-MM-DD). If they say "for 2 nights starting tomorrow", compute exact YYYY-MM-DD dates from TODAY'S DATE.`,
@@ -409,7 +409,7 @@ function extractApiErrorInfo(error: unknown): { status: number; message: string;
           contents: promptContent,
           config: {
             systemInstruction,
-            maxOutputTokens: 220,
+            maxOutputTokens: 160,
             responseMimeType: 'application/json',
             responseSchema,
           },
@@ -788,15 +788,18 @@ function extractApiErrorInfo(error: unknown): { status: number; message: string;
           )
           .join('\n');
 
+        const todayIso = new Date().toISOString().slice(0, 10);
         const systemInstruction = [
           `You are ${name}, a helpful, warm, poised ${personaGender} ${title} for ${company}.`,
+          `TODAY'S DATE: ${todayIso}`,
           `Adapt your vocal delivery with natural emotional responsiveness—add warmth, soft laughter when appropriate, or gentle empathy matching the guest's tone.`,
           langHint,
           'Give ONLY the necessary information requested in 1-2 very short, direct sentences without extra filler.',
           'Always call set_expression whenever your emotional reaction changes—for example, call set_expression("smile", 0.9) or set_expression("warm_nod", 0.85) when welcoming or praising, set_expression("laugh", 0.95) when joking or delighted, set_expression("empathetic", 0.85) when the guest shares a concern, and set_expression("surprised", 0.8) when amazed.',
-          'Use ONLY the hotel room inventory and guide provided below when answering factual questions. If unsure, offer to connect the guest with a human team member.',
+          'HOTEL RESERVATION BOOKING PROTOCOL: You CAN finalize room reservations! Once you have (1) guestName, (2) roomType matched to ROOM INVENTORY, (3) checkInDate (YYYY-MM-DD), and (4) checkOutDate (YYYY-MM-DD), immediately call book_reservation to finalize the booking and confirm it to the guest.',
+          'Use the hotel room inventory and guide below for hotel-specific prices, hours, and policies. For everyday or practical questions not in the guide, answer helpfully using practical hospitality common sense instead of saying you do not know.',
           roomsSummary ? `ROOM INVENTORY:\n${roomsSummary}` : '',
-          setup.hotelGuide ? `HOTEL GUIDE:\n${setup.hotelGuide.slice(0, 3500)}` : '',
+          setup.hotelGuide ? `HOTEL GUIDE:\n${setup.hotelGuide.slice(0, 2200)}` : '',
         ]
           .filter(Boolean)
           .join('\n\n');
@@ -829,6 +832,24 @@ function extractApiErrorInfo(error: unknown): { status: number; message: string;
           },
         };
 
+        const bookReservationTool: FunctionDeclaration = {
+          name: 'book_reservation',
+          description:
+            'Finalizes a confirmed hotel room reservation once guestName, roomType, checkInDate, and checkOutDate are all known.',
+          parameters: {
+            type: Type.OBJECT,
+            properties: {
+              guestName: { type: Type.STRING, description: 'Full name of the guest' },
+              roomType: { type: Type.STRING, description: 'Matched room name from ROOM INVENTORY' },
+              checkInDate: { type: Type.STRING, description: 'YYYY-MM-DD' },
+              checkOutDate: { type: Type.STRING, description: 'YYYY-MM-DD' },
+              guests: { type: Type.INTEGER, description: 'Number of guests (default 2)' },
+              specialRequests: { type: Type.STRING, description: 'Any special guest notes' },
+            },
+            required: ['guestName', 'roomType', 'checkInDate', 'checkOutDate'],
+          },
+        };
+
         liveSession = await liveAi.live.connect({
           model: 'gemini-4-live',
           config: {
@@ -836,7 +857,7 @@ function extractApiErrorInfo(error: unknown): { status: number; message: string;
             speechConfig: {
               voiceConfig: { prebuiltVoiceConfig: { voiceName: chosenVoice } },
             },
-            tools: [{ functionDeclarations: [setExpressionTool] }],
+            tools: [{ functionDeclarations: [setExpressionTool, bookReservationTool] }],
             inputAudioTranscription: {},
             outputAudioTranscription: {},
             systemInstruction,
@@ -880,6 +901,61 @@ function extractApiErrorInfo(error: unknown): { status: number; message: string;
                       },
                     ],
                   });
+                } else if (call.name === 'book_reservation') {
+                  const args = (call.args || {}) as {
+                    guestName?: string;
+                    roomType?: string;
+                    checkInDate?: string;
+                    checkOutDate?: string;
+                    guests?: number;
+                    specialRequests?: string;
+                  };
+                  const guestName = String(args.guestName || '').trim();
+                  const roomType = String(args.roomType || '').trim();
+                  const checkInDate = String(args.checkInDate || '').trim();
+                  const checkOutDate = String(args.checkOutDate || '').trim();
+                  const guests = Number(args.guests) > 0 ? Number(args.guests) : 2;
+                  const specialRequests = args.specialRequests ? String(args.specialRequests).trim() : undefined;
+
+                  if (guestName && roomType && checkInDate && checkOutDate) {
+                    sendSafe({
+                      type: 'reservation',
+                      booking: {
+                        shouldBook: true,
+                        guestName,
+                        roomType,
+                        checkInDate,
+                        checkOutDate,
+                        guests,
+                        specialRequests,
+                      },
+                    });
+                    liveSession?.sendToolResponse({
+                      functionResponses: [
+                        {
+                          id: call.id,
+                          name: call.name,
+                          response: {
+                            finalized: true,
+                            guestName,
+                            roomType,
+                            checkInDate,
+                            checkOutDate,
+                          },
+                        },
+                      ],
+                    });
+                  } else {
+                    liveSession?.sendToolResponse({
+                      functionResponses: [
+                        {
+                          id: call.id,
+                          name: call.name,
+                          response: { finalized: false, missingDetails: true },
+                        },
+                      ],
+                    });
+                  }
                 }
               }
               if (content?.interrupted) {
