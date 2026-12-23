@@ -19,6 +19,7 @@ import {
   STUDIO_PORTRAIT_LANDMARKS,
   type PortraitLandmarks,
   type PortraitRig,
+  type ReceptionistPreset,
 } from '../utils/portraitAnimator';
 
 interface ThreeHumanAvatarStageProps {
@@ -38,6 +39,7 @@ interface ThreeHumanAvatarStageProps {
   isAudioDriven?: boolean;
   externalArkitFrame?: Record<string, number> | null;
   avatarMode?: AvatarMode;
+  receptionistPreset?: ReceptionistPreset;
   portraitImageUrl?: string | null;
   portraitLandmarks?: PortraitLandmarks;
   portraitStripBg?: boolean;
@@ -69,6 +71,7 @@ export const ThreeHumanAvatarStage: React.FC<ThreeHumanAvatarStageProps> = ({
   isAudioDriven = false,
   externalArkitFrame = null,
   avatarMode = 'studio_portrait',
+  receptionistPreset,
   portraitImageUrl = null,
   portraitLandmarks = STUDIO_PORTRAIT_LANDMARKS,
   portraitStripBg = true,
@@ -666,7 +669,9 @@ export const ThreeHumanAvatarStage: React.FC<ThreeHumanAvatarStageProps> = ({
     }
 
     const usingCustomPhoto = avatarMode === 'custom_portrait' && Boolean(portraitImageUrl);
-    const src = usingCustomPhoto ? portraitImageUrl! : DEFAULT_STUDIO_PORTRAIT_URL;
+    const src = usingCustomPhoto
+      ? portraitImageUrl!
+      : receptionistPreset?.imageUrl || DEFAULT_STUDIO_PORTRAIT_URL;
 
     let cancelled = false;
 
@@ -679,8 +684,16 @@ export const ThreeHumanAvatarStage: React.FC<ThreeHumanAvatarStageProps> = ({
     };
 
     void buildPortraitRig(src, renderer, {
-      removeCheckerboard: usingCustomPhoto ? portraitStripBg : true,
-      landmarks: usingCustomPhoto ? portraitLandmarks : STUDIO_PORTRAIT_LANDMARKS,
+      removeCheckerboard: usingCustomPhoto
+        ? portraitStripBg
+        : (receptionistPreset?.removeCheckerboard ?? true),
+      landmarks: usingCustomPhoto
+        ? portraitLandmarks
+        : (receptionistPreset?.landmarks ?? STUDIO_PORTRAIT_LANDMARKS),
+      cropRect: usingCustomPhoto ? undefined : receptionistPreset?.cropRect,
+      isCircularBadge: usingCustomPhoto ? false : receptionistPreset?.isCircularBadge,
+      isRobot: usingCustomPhoto ? false : receptionistPreset?.isRobot,
+      fitMaxWidth: usingCustomPhoto ? undefined : receptionistPreset?.fitMaxWidth,
     })
       .then((newRig) => {
         if (cancelled) {
@@ -707,7 +720,19 @@ export const ThreeHumanAvatarStage: React.FC<ThreeHumanAvatarStageProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [avatarMode, portraitImageUrl, portraitStripBg, isHydratingPortrait, onAvatarModelError]);
+  }, [
+    avatarMode,
+    receptionistPreset?.id,
+    receptionistPreset?.imageUrl,
+    receptionistPreset?.removeCheckerboard,
+    receptionistPreset?.isCircularBadge,
+    receptionistPreset?.isRobot,
+    receptionistPreset?.fitMaxWidth,
+    portraitImageUrl,
+    portraitStripBg,
+    isHydratingPortrait,
+    onAvatarModelError,
+  ]);
 
   // Update portrait landmarks smoothly without rebuilding textures
   useEffect(() => {

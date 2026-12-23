@@ -72,8 +72,10 @@ import { StaffAdminConsole, type StaffSection } from './components/StaffAdminCon
 import { StaffPinModal } from './components/StaffPinModal';
 import { GeminiLiveClient } from './utils/geminiLiveClient';
 import {
+  getReceptionistPreset,
   STANDARD_PORTRAIT_LANDMARKS,
   type PortraitLandmarks,
+  type ReceptionistPresetId,
 } from './utils/portraitAnimator';
 import {
   clearCustomPortrait,
@@ -302,6 +304,7 @@ export default function App() {
   // Animated Portrait & Hyper3D ChatAvatar (.glb / .gltf / .fbx / .zip) state
   const savedPortrait = loadJson<{
     avatarMode?: AvatarMode;
+    receptionistId?: ReceptionistPresetId;
     portraitImageUrl?: string | null;
     portraitLandmarks?: PortraitLandmarks;
     portraitStripBg?: boolean;
@@ -311,6 +314,10 @@ export default function App() {
       ? savedPortrait.avatarMode
       : 'studio_portrait'
   );
+  const [selectedReceptionistId, setSelectedReceptionistId] = useState<ReceptionistPresetId>(() =>
+    getReceptionistPreset(savedPortrait.receptionistId).id
+  );
+  const activeReceptionistPreset = getReceptionistPreset(selectedReceptionistId);
   const [portraitImageUrl, setPortraitImageUrl] = useState<string | null>(
     savedPortrait.portraitImageUrl ?? null
   );
@@ -347,6 +354,9 @@ export default function App() {
   const chatCooldownUntilRef = useRef<number>(0);
   const lastForegroundVoiceAtRef = useRef<number>(0);
   const foregroundSamplesSeenRef = useRef<boolean>(false);
+  const isSpeakingRef = useRef<boolean>(false);
+  const isThinkingRef = useRef<boolean>(false);
+  const lastTtsEndedAtRef = useRef<number>(0);
   const chatAbortRef = useRef<AbortController | null>(null);
   const namesByGenderRef = useRef<{ female: string; male: string }>({
     female:
@@ -415,13 +425,15 @@ export default function App() {
           type: 'settings_updated',
           settings: nextSettings,
           companionName: personality.companionName,
+          receptionistId: selectedReceptionistId,
+          avatarMode: avatarMode === 'custom_glb' ? 'studio_portrait' : avatarMode,
         });
         ch.close();
       }
     } catch {
       // BroadcastChannel optional
     }
-  }, [targetLanguage, processingMode, voiceEngine, voiceGender, voiceName, localVoiceUri, autoSpeak, ragEnabled, personality.companionName]);
+  }, [targetLanguage, processingMode, voiceEngine, voiceGender, voiceName, localVoiceUri, autoSpeak, ragEnabled, personality.companionName, selectedReceptionistId, avatarMode]);
 
   useEffect(() => {
     localStorage.setItem(STORAGE_KEYS.business, JSON.stringify(businessProfile));
@@ -452,6 +464,8 @@ export default function App() {
               ragEnabled?: boolean;
             };
             companionName?: string;
+            receptionistId?: ReceptionistPresetId;
+            avatarMode?: AvatarMode;
           }>
         ) => {
           if (evt.data?.type === 'reservation_finalized' && evt.data.booking) {
@@ -470,6 +484,12 @@ export default function App() {
             if (s.processingMode) setProcessingMode(s.processingMode);
             if (s.targetLanguage) setTargetLanguage(s.targetLanguage);
             if (typeof s.autoSpeak === 'boolean') setAutoSpeak(s.autoSpeak);
+            if (evt.data.receptionistId) {
+              setSelectedReceptionistId(getReceptionistPreset(evt.data.receptionistId).id);
+            }
+            if (evt.data.avatarMode && evt.data.avatarMode !== 'custom_glb') {
+              setAvatarMode(evt.data.avatarMode);
+            }
             if (evt.data.companionName) {
               setPersonality((prev) =>
                 prev.companionName === evt.data.companionName
@@ -531,6 +551,21 @@ export default function App() {
         } catch {
           // Ignore malformed storage payload
         }
+      } else if (e.key === STORAGE_KEYS.portrait && e.newValue) {
+        try {
+          const p = JSON.parse(e.newValue) as {
+            avatarMode?: AvatarMode;
+            receptionistId?: ReceptionistPresetId;
+          };
+          if (p.receptionistId) {
+            setSelectedReceptionistId(getReceptionistPreset(p.receptionistId).id);
+          }
+          if (p.avatarMode && p.avatarMode !== 'custom_glb') {
+            setAvatarMode(p.avatarMode);
+          }
+        } catch {
+          // Ignore malformed storage payload
+        }
       }
     };
     window.addEventListener('storage', onStorage);
@@ -577,6 +612,7 @@ export default function App() {
         STORAGE_KEYS.portrait,
         JSON.stringify({
           avatarMode: avatarMode === 'custom_glb' ? 'studio_portrait' : avatarMode,
+          receptionistId: selectedReceptionistId,
           portraitImageUrl: compactPreview,
           portraitLandmarks,
           portraitStripBg,
@@ -585,7 +621,7 @@ export default function App() {
     } catch {
       // IndexedDB still preserves the portrait even when localStorage is full
     }
-  }, [avatarMode, portraitImageUrl, portraitLandmarks, portraitStripBg]);
+  }, [avatarMode, selectedReceptionistId, portraitImageUrl, portraitLandmarks, portraitStripBg]);
 
   // Sync browser back/forward navigation between / (Customer) and /admin (Staff)
   useEffect(() => {
@@ -725,8 +761,22 @@ export default function App() {
     }
     setLiveAudioJawOpen(0);
     setIsAudioDriven(false);
+    if (isSpeakingRef.current) {
+      lastTtsEndedAtRef.current = Date.now();
+    }
     setIsSpeaking(false);
   }, []);
+
+  useEffect(() => {
+    if (isSpeakingRef.current && !isSpeaking) {
+      lastTtsEndedAtRef.current = Date.now();
+    }
+    isSpeakingRef.current = isSpeaking;
+  }, [isSpeaking]);
+
+  useEffect(() => {
+    isThinkingRef.current = isThinking;
+  }, [isThinking]);
 
   const speakResponse = useCallback(
     async (
@@ -1609,35 +1659,46 @@ export default function App() {
       const langMeta =
         SUPPORTED_LANGUAGES.find((l) => l.code === targetLanguage) || SUPPORTED_LANGUAGES[1];
 
+      const isAiBusyOrEchoing = () =>
+        isSpeakingRef.current ||
+        isThinkingRef.current ||
+        Date.now() - lastTtsEndedAtRef.current < 650;
+
       const recHandle = startSpeechRecognition(
         langMeta.speechLocale,
         processingMode === 'offline',
         (interim) => {
-          const trimmed = interim.trim();
+          if (isAiBusyOrEchoing()) {
+            setInterimTranscript('');
+            return;
+          }
           const hasRecentForeground =
-            !foregroundSamplesSeenRef.current || Date.now() - lastForegroundVoiceAtRef.current < 1500;
+            foregroundSamplesSeenRef.current &&
+            Date.now() - lastForegroundVoiceAtRef.current < 1600;
           if (hasRecentForeground) {
             setInterimTranscript(interim);
-            if (trimmed.length >= 5) {
-              stopTtsRef.current();
-              setPipelineStage('input_stt');
-            }
+            setPipelineStage('input_stt');
+          } else if (!interim.trim()) {
+            setInterimTranscript('');
           }
         },
         (finalText) => {
+          if (isAiBusyOrEchoing()) {
+            setInterimTranscript('');
+            return;
+          }
           const clean = finalText.trim();
           if (clean.length < 3 || /^(um+|uh+|ah+|oh+|hm+|er+)$/i.test(clean)) {
             setInterimTranscript('');
             return;
           }
           if (
-            foregroundSamplesSeenRef.current &&
-            Date.now() - lastForegroundVoiceAtRef.current > 3500
+            !foregroundSamplesSeenRef.current ||
+            Date.now() - lastForegroundVoiceAtRef.current > 2800
           ) {
             setInterimTranscript('');
             return;
           }
-          stopTtsRef.current();
           const sttMs = Math.max(80, Math.min(4500, Date.now() - speechTurnStartedAt.current));
           setTimings((prev) => ({ ...prev, sttLastMs: sttMs }));
           speechTurnStartedAt.current = Date.now();
@@ -1646,6 +1707,11 @@ export default function App() {
         },
         (statusMsg) => {
           setErrorBanner(statusMsg);
+        },
+        {
+          isBlocked: isAiBusyOrEchoing,
+          getLastForegroundAt: () => lastForegroundVoiceAtRef.current,
+          silenceFlushMs: 1550,
         }
       );
       speechHandleRef.current = recHandle;
@@ -1691,39 +1757,55 @@ export default function App() {
     speechHandleRef.current?.stop();
     const langMeta =
       SUPPORTED_LANGUAGES.find((l) => l.code === targetLanguage) || SUPPORTED_LANGUAGES[1];
+    const isAiBusyOrEchoing = () =>
+      isSpeakingRef.current ||
+      isThinkingRef.current ||
+      Date.now() - lastTtsEndedAtRef.current < 650;
+
     const recHandle = startSpeechRecognition(
       langMeta.speechLocale,
       processingMode === 'offline',
       (interim) => {
-        const trimmed = interim.trim();
+        if (isAiBusyOrEchoing()) {
+          setInterimTranscript('');
+          return;
+        }
         const hasRecentForeground =
-          !foregroundSamplesSeenRef.current || Date.now() - lastForegroundVoiceAtRef.current < 1500;
+          foregroundSamplesSeenRef.current &&
+          Date.now() - lastForegroundVoiceAtRef.current < 1600;
         if (hasRecentForeground) {
           setInterimTranscript(interim);
-          if (trimmed.length >= 5) {
-            stopTtsRef.current();
-            setPipelineStage('input_stt');
-          }
+          setPipelineStage('input_stt');
+        } else if (!interim.trim()) {
+          setInterimTranscript('');
         }
       },
       (finalText) => {
+        if (isAiBusyOrEchoing()) {
+          setInterimTranscript('');
+          return;
+        }
         const clean = finalText.trim();
         if (clean.length < 3 || /^(um+|uh+|ah+|oh+|hm+|er+)$/i.test(clean)) {
           setInterimTranscript('');
           return;
         }
         if (
-          foregroundSamplesSeenRef.current &&
-          Date.now() - lastForegroundVoiceAtRef.current > 3500
+          !foregroundSamplesSeenRef.current ||
+          Date.now() - lastForegroundVoiceAtRef.current > 2800
         ) {
           setInterimTranscript('');
           return;
         }
-        stopTtsRef.current();
         setInterimTranscript('');
         void sendMessageRef.current(clean);
       },
-      (statusMsg) => setErrorBanner(statusMsg)
+      (statusMsg) => setErrorBanner(statusMsg),
+      {
+        isBlocked: isAiBusyOrEchoing,
+        getLastForegroundAt: () => lastForegroundVoiceAtRef.current,
+        silenceFlushMs: 1550,
+      }
     );
     speechHandleRef.current = recHandle;
     setSpeechRecognitionMode(recHandle.mode);
@@ -2239,10 +2321,10 @@ export default function App() {
       }
       let nextName =
         namesByGenderRef.current[nextGender] || (nextGender === 'male' ? 'Julian' : 'Elena');
-      if (nextGender === 'male' && ['elena', 'lumen', 'sofia', 'claire', 'maya', 'aria'].includes(nextName.toLowerCase())) {
+      if (nextGender === 'male' && ['elena', 'vanessa', 'lumen', 'sofia', 'claire', 'maya', 'aria'].includes(nextName.toLowerCase())) {
         nextName = 'Julian';
       }
-      if (nextGender === 'female' && ['julian', 'marcus', 'daniel', 'oliver', 'liam'].includes(nextName.toLowerCase())) {
+      if (nextGender === 'female' && ['julian', 'chris', 'tonny', 'marcus', 'daniel', 'oliver', 'liam'].includes(nextName.toLowerCase())) {
         nextName = 'Elena';
       }
       namesByGenderRef.current[nextGender] = nextName;
@@ -2329,6 +2411,57 @@ export default function App() {
       autoSpeak,
       personality.companionName,
       voiceGender,
+      targetLanguage,
+      stopActiveTtsPlayback,
+      stopMicrophone,
+      triggerMovement,
+      speakResponse,
+    ]
+  );
+
+  const handleSelectReceptionist = useCallback(
+    (nextId: ReceptionistPresetId) => {
+      const preset = getReceptionistPreset(nextId);
+      stopActiveTtsPlayback();
+      if (geminiLiveRef.current) {
+        stopMicrophone();
+      }
+      setSelectedReceptionistId(preset.id);
+      setAvatarMode('studio_portrait');
+      setVoiceGender(preset.gender);
+      setVoiceName(preset.defaultVoice);
+      setLocalVoiceUri('auto');
+      ttsSessionPinnedLocalRef.current = false;
+      ttsCooldownUntilRef.current = 0;
+      namesByGenderRef.current[preset.gender] = preset.name;
+      setPersonality((prev) => ({
+        ...prev,
+        companionName: preset.name,
+      }));
+      setMessages((prev) =>
+        prev.map((m) =>
+          m.id.startsWith('welcome-')
+            ? {
+                ...m,
+                text: `Welcome to ${businessProfile.companyName}! I am ${preset.name}, your AI receptionist. How may I help you today?`,
+              }
+            : m
+        )
+      );
+      if (autoSpeak) {
+        setEmotionTag('SMILE');
+        setExpression('happy');
+        triggerMovement('nod');
+        void speakResponse(
+          `Hello, I am ${preset.name}. How may I help you?`,
+          targetLanguage === 'auto' ? 'en' : targetLanguage,
+          { voiceName: preset.defaultVoice, voiceGender: preset.gender, localVoiceUri: 'auto' }
+        );
+      }
+    },
+    [
+      businessProfile.companyName,
+      autoSpeak,
       targetLanguage,
       stopActiveTtsPlayback,
       stopMicrophone,
@@ -2446,6 +2579,9 @@ export default function App() {
         a2fLastMode={a2fLastMode}
         avatarMode={avatarMode}
         onChangeAvatarMode={setAvatarMode}
+        selectedReceptionistId={selectedReceptionistId}
+        receptionistPreset={activeReceptionistPreset}
+        onSelectReceptionist={handleSelectReceptionist}
         portraitImageUrl={portraitImageUrl}
         portraitLandmarks={portraitLandmarks}
         portraitStripBg={portraitStripBg}
@@ -2566,6 +2702,7 @@ export default function App() {
         isAudioDriven={isAudioDriven}
         externalArkitFrame={externalArkitFrame}
         avatarMode={avatarMode}
+        receptionistPreset={activeReceptionistPreset}
         portraitImageUrl={portraitImageUrl}
         portraitLandmarks={portraitLandmarks}
         portraitStripBg={portraitStripBg}

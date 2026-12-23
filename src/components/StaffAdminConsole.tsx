@@ -31,7 +31,11 @@ import {
   type VoiceOutputEngine,
 } from '../types/companion';
 import type { ArkitBlendshapeFrame } from '../utils/arkitBlendshapes';
-import type { PortraitLandmarks } from '../utils/portraitAnimator';
+import type {
+  PortraitLandmarks,
+  ReceptionistPreset,
+  ReceptionistPresetId,
+} from '../utils/portraitAnimator';
 import type {
   BusinessProfile,
   HotelTrainingFields,
@@ -44,6 +48,7 @@ import { HardwarePipelinePanel } from './HardwarePipelinePanel';
 import { KnowledgeRagPanel } from './KnowledgeRagPanel';
 import { OfflineVoicePanel } from './OfflineVoicePanel';
 import { PersonalityPanel } from './PersonalityPanel';
+import { ReceptionistSelector } from './ReceptionistSelector';
 import { ReservationNotificationToast } from './ReservationNotificationToast';
 import { ReservationsPanel } from './ReservationsPanel';
 import { ThreeHumanAvatarStage } from './ThreeHumanAvatarStage';
@@ -102,6 +107,9 @@ interface StaffAdminConsoleProps {
   a2fLastMode: string | null;
   avatarMode: AvatarMode;
   onChangeAvatarMode: (mode: AvatarMode) => void;
+  selectedReceptionistId: ReceptionistPresetId;
+  receptionistPreset: ReceptionistPreset;
+  onSelectReceptionist: (id: ReceptionistPresetId) => void;
   portraitImageUrl: string | null;
   portraitLandmarks: PortraitLandmarks;
   portraitStripBg: boolean;
@@ -333,6 +341,8 @@ export const StaffAdminConsole: React.FC<StaffAdminConsoleProps> = (props) => {
               hotelName={props.businessProfile.companyName}
               avatarMode={props.avatarMode}
               onChangeAvatarMode={props.onChangeAvatarMode}
+              selectedReceptionistId={props.selectedReceptionistId}
+              onSelectReceptionist={props.onSelectReceptionist}
               portraitImageUrl={props.portraitImageUrl}
               portraitLandmarks={props.portraitLandmarks}
               portraitStripBg={props.portraitStripBg}
@@ -563,6 +573,7 @@ export const StaffAdminConsole: React.FC<StaffAdminConsoleProps> = (props) => {
             isAudioDriven={props.isAudioDriven ?? false}
             externalArkitFrame={props.externalArkitFrame}
             avatarMode={props.avatarMode}
+            receptionistPreset={props.receptionistPreset}
             portraitImageUrl={props.portraitImageUrl}
             portraitLandmarks={props.portraitLandmarks}
             portraitStripBg={props.portraitStripBg}
@@ -574,6 +585,12 @@ export const StaffAdminConsole: React.FC<StaffAdminConsoleProps> = (props) => {
           />
 
           <div className="bg-[#0B0E17] border border-[#1E2636] rounded-lg p-4 flex flex-col gap-3">
+            <ReceptionistSelector
+              selectedId={props.selectedReceptionistId}
+              avatarMode={props.avatarMode}
+              onSelect={props.onSelectReceptionist}
+              compact
+            />
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
               <span className="font-medium text-slate-200">
                 Test Sandbox ·{' '}

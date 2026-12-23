@@ -18,7 +18,8 @@ import {
 } from 'lucide-react';
 import type { AvatarMode } from '../types/companion';
 import { CORE_ARKIT_CHANNELS, type ArkitBlendshapeFrame } from '../utils/arkitBlendshapes';
-import type { PortraitLandmarks } from '../utils/portraitAnimator';
+import type { PortraitLandmarks, ReceptionistPresetId } from '../utils/portraitAnimator';
+import { ReceptionistSelector } from './ReceptionistSelector';
 
 export interface PythonBackendHealth {
   connected: boolean;
@@ -52,6 +53,8 @@ interface Audio2FacePanelProps {
   hotelName: string;
   avatarMode: AvatarMode;
   onChangeAvatarMode: (mode: AvatarMode) => void;
+  selectedReceptionistId: ReceptionistPresetId;
+  onSelectReceptionist: (id: ReceptionistPresetId) => void;
   portraitImageUrl: string | null;
   portraitLandmarks: PortraitLandmarks;
   portraitStripBg: boolean;
@@ -84,6 +87,8 @@ export const Audio2FacePanel: React.FC<Audio2FacePanelProps> = ({
   hotelName,
   avatarMode,
   onChangeAvatarMode,
+  selectedReceptionistId,
+  onSelectReceptionist,
   portraitImageUrl,
   portraitLandmarks,
   portraitStripBg,
@@ -210,8 +215,19 @@ export const Audio2FacePanel: React.FC<Audio2FacePanelProps> = ({
           ))}
         </div>
 
+        <div className="mb-3">
+          <div className="text-[11px] font-medium text-slate-300 mb-2">
+            Choose Receptionist
+          </div>
+          <ReceptionistSelector
+            selectedId={selectedReceptionistId}
+            avatarMode={avatarMode}
+            onSelect={onSelectReceptionist}
+          />
+        </div>
+
         <p className="text-xs text-slate-400 leading-relaxed mb-3">
-          Upload any front-facing portrait photo. Eyes and mouth are auto-detected for real blinking and lip-sync, and you can tap directly on the photo below to fine-tune eye or mouth positions.
+          Pick one of the built-in receptionists above, or upload any front-facing portrait photo. Eyes and mouth are auto-detected for blinking and lip-sync.
         </p>
 
         <div className="flex flex-wrap items-center gap-2">

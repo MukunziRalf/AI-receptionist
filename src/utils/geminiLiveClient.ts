@@ -81,7 +81,8 @@ export class GeminiLiveClient {
   private levelRaf = 0;
   private outputBufferText = '';
   private closed = false;
-  private noiseFloor = 0.012;
+  private noiseFloor = 0.011;
+  private consecutiveFgFrames = 0;
   private hangoverFrames = 0;
   private readonly callbacks: GeminiLiveCallbacks;
 
@@ -91,7 +92,8 @@ export class GeminiLiveClient {
 
   async connect(config: GeminiLiveSessionConfig): Promise<void> {
     this.closed = false;
-    this.noiseFloor = 0.012;
+    this.noiseFloor = 0.011;
+    this.consecutiveFgFrames = 0;
     this.hangoverFrames = 0;
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     const ws = new WebSocket(`${protocol}//${window.location.host}/api/live`);
@@ -118,9 +120,15 @@ export class GeminiLiveClient {
     this.micStream = stream;
 
     const source = this.inputCtx.createMediaStreamSource(stream);
+    // High-pass filter rejects low rumble, HVAC, table bumps & far room reverberation
+    const highPass = this.inputCtx.createBiquadFilter();
+    highPass.type = 'highpass';
+    highPass.frequency.value = 140;
+    highPass.Q.value = 0.7;
     const processor = this.inputCtx.createScriptProcessor(4096, 1, 1);
     this.processor = processor;
-    source.connect(processor);
+    source.connect(highPass);
+    highPass.connect(processor);
     processor.connect(this.inputCtx.destination);
 
     const silentFrame = new Float32Array(4096);
@@ -133,25 +141,44 @@ export class GeminiLiveClient {
       }
       const rms = Math.sqrt(sumSq / samples.length);
 
+      // Keep gating active for 450ms after AI audio ends so speaker reverb tail never interrupts/echoes
       const aiIsSpeaking = Boolean(
-        this.outputCtx && this.outputCtx.currentTime < this.nextStartTime + 0.08
+        this.outputCtx && this.outputCtx.currentTime < this.nextStartTime + 0.45
       );
-      const foregroundThreshold = aiIsSpeaking
-        ? Math.max(0.036, this.noiseFloor * 2.8)
-        : Math.max(0.022, this.noiseFloor * 2.25);
+      if (aiIsSpeaking) {
+        // Only allow genuinely loud, sustained close-range speech to break in during an active answer
+        const bargeInThreshold = Math.max(0.11, this.noiseFloor * 5.0);
+        if (rms >= bargeInThreshold) {
+          this.consecutiveFgFrames += 1;
+        } else {
+          this.consecutiveFgFrames = 0;
+          this.hangoverFrames = 0;
+        }
+        const allowBargeIn = this.consecutiveFgFrames >= 4;
+        const pcmBase64 = floatToPcm16Base64(allowBargeIn ? samples : silentFrame);
+        this.ws.send(JSON.stringify({ audio: pcmBase64 }));
+        return;
+      }
 
-      if (rms < foregroundThreshold * 0.85) {
-        this.noiseFloor = Math.min(0.05, Math.max(0.006, this.noiseFloor * 0.94 + rms * 0.06));
+      const foregroundThreshold = Math.max(0.032, this.noiseFloor * 2.7);
+      if (rms < foregroundThreshold * 0.8) {
+        this.noiseFloor = Math.min(0.055, Math.max(0.008, this.noiseFloor * 0.94 + rms * 0.06));
       }
 
       if (rms >= foregroundThreshold) {
-        this.hangoverFrames = 3;
-      } else if (this.hangoverFrames > 0) {
-        this.hangoverFrames -= 1;
+        this.consecutiveFgFrames += 1;
+        if (this.consecutiveFgFrames >= 2) {
+          this.hangoverFrames = 4;
+        }
+      } else {
+        this.consecutiveFgFrames = 0;
+        if (this.hangoverFrames > 0) {
+          this.hangoverFrames -= 1;
+        }
       }
 
       const gatedSamples =
-        rms >= foregroundThreshold || this.hangoverFrames > 0 ? samples : silentFrame;
+        this.consecutiveFgFrames >= 2 || this.hangoverFrames > 0 ? samples : silentFrame;
       const pcmBase64 = floatToPcm16Base64(gatedSamples);
       this.ws.send(JSON.stringify({ audio: pcmBase64 }));
     };

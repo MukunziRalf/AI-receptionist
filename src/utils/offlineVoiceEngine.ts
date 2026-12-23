@@ -141,10 +141,16 @@ export async function startLocalMicrophonePipeline(
   const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
   const ctx = new AudioCtx();
   const source = ctx.createMediaStreamSource(stream);
+  // High-pass filter rejects low rumble, HVAC, table bumps & far room reverberation
+  const highPass = ctx.createBiquadFilter();
+  highPass.type = 'highpass';
+  highPass.frequency.value = 140;
+  highPass.Q.value = 0.7;
   const analyser = ctx.createAnalyser();
   analyser.fftSize = 1024;
   analyser.smoothingTimeConstant = 0.72;
-  source.connect(analyser);
+  source.connect(highPass);
+  highPass.connect(analyser);
 
   const timeDomain = new Float32Array(analyser.fftSize);
   const freqDomain = new Uint8Array(analyser.frequencyBinCount);
@@ -156,7 +162,8 @@ export async function startLocalMicrophonePipeline(
   let speechBuffer: number[][] = [];
   let silenceFrames = 0;
   let rmsHistory: number[] = [];
-  let noiseFloorRms = 0.012;
+  let noiseFloorRms = 0.011;
+  let consecutiveFgFrames = 0;
   let lastForegroundAt = 0;
 
   const tick = (now: number) => {
@@ -172,9 +179,9 @@ export async function startLocalMicrophonePipeline(
     const rms = Math.sqrt(sumSq / timeDomain.length);
     const volumeDb = rms > 0.0001 ? Math.max(-60, 20 * Math.log10(rms)) : -60;
 
-    // Focus on primary human speech band (~250Hz - 3.4kHz) to reject low rumble & distant background noise
+    // Focus on primary human speech band (~300Hz - 3.4kHz) to reject low rumble & distant background chatter
     const binHz = ctx.sampleRate / analyser.fftSize;
-    const minVocalBin = Math.max(1, Math.floor(250 / binHz));
+    const minVocalBin = Math.max(1, Math.floor(300 / binHz));
     const maxVocalBin = Math.min(freqDomain.length - 1, Math.ceil(3400 / binHz));
     let vocalMag = 0;
     let totalMag = 0;
@@ -186,16 +193,22 @@ export async function startLocalMicrophonePipeline(
     }
     const vocalRatio = totalMag > 0 ? vocalMag / totalMag : 0;
 
-    const foregroundThreshold = Math.max(0.024, noiseFloorRms * 2.25);
-    if (rms < foregroundThreshold * 0.85) {
-      noiseFloorRms = Math.min(0.05, Math.max(0.006, noiseFloorRms * 0.96 + rms * 0.04));
+    // Require clear close-range energy above adaptive ambient floor (rejects far voices across the room)
+    const foregroundThreshold = Math.max(0.03, noiseFloorRms * 2.7);
+    if (rms < foregroundThreshold * 0.8) {
+      noiseFloorRms = Math.min(0.055, Math.max(0.008, noiseFloorRms * 0.96 + rms * 0.04));
     }
 
-    const rawForeground = rms >= foregroundThreshold && vocalRatio >= 0.25;
+    const rawForeground = rms >= foregroundThreshold && vocalRatio >= 0.32;
     if (rawForeground) {
-      lastForegroundAt = now;
+      consecutiveFgFrames += 1;
+      if (consecutiveFgFrames >= 2) {
+        lastForegroundAt = now;
+      }
+    } else {
+      consecutiveFgFrames = 0;
     }
-    const speaking = rawForeground || now - lastForegroundAt < 220;
+    const speaking = consecutiveFgFrames >= 2 || (lastForegroundAt > 0 && now - lastForegroundAt < 260);
 
     // Spectral centroid
     let weightedSum = 0;
@@ -318,12 +331,19 @@ interface SpeechRecognitionCtor {
   };
 }
 
+export interface SpeechRecognitionOptions {
+  isBlocked?: () => boolean;
+  getLastForegroundAt?: () => number;
+  silenceFlushMs?: number;
+}
+
 export function startSpeechRecognition(
   locale: string,
   preferOfflineOnly: boolean,
   onInterim: (text: string) => void,
   onFinal: (text: string) => void,
-  onStatusError?: (reason: string) => void
+  onStatusError?: (reason: string) => void,
+  options?: SpeechRecognitionOptions
 ): SpeechRecognitionHandle {
   const win = window as unknown as {
     SpeechRecognition?: SpeechRecognitionCtor;
@@ -354,6 +374,7 @@ export function startSpeechRecognition(
   let lastEmittedText = '';
   let lastEmittedAt = 0;
   let silenceFlushTimer: number | null = null;
+  const silenceFlushMs = options?.silenceFlushMs ?? 1550;
 
   const clearFlushTimer = () => {
     if (silenceFlushTimer !== null) {
@@ -362,11 +383,22 @@ export function startSpeechRecognition(
     }
   };
 
+  const hasRecentCloseVoice = (maxAgeMs: number): boolean => {
+    if (!options?.getLastForegroundAt) return true;
+    const lastAt = options.getLastForegroundAt();
+    return lastAt > 0 && Date.now() - lastAt <= maxAgeMs;
+  };
+
   const emitFinalOnce = (raw: string) => {
     const clean = raw.trim();
     if (!clean) return;
+    if (options?.isBlocked?.()) {
+      lastInterim = '';
+      onInterim('');
+      return;
+    }
     const now = Date.now();
-    if (clean === lastEmittedText && now - lastEmittedAt < 2500) {
+    if (clean === lastEmittedText && now - lastEmittedAt < 3000) {
       return;
     }
     lastEmittedText = clean;
@@ -375,14 +407,58 @@ export function startSpeechRecognition(
     onFinal(clean);
   };
 
+  const scheduleFlush = (expectedInterim: string, delayMs: number) => {
+    clearFlushTimer();
+    silenceFlushTimer = window.setTimeout(() => {
+      if (manuallyStopped || lastInterim !== expectedInterim) return;
+      if (options?.isBlocked?.()) {
+        lastInterim = '';
+        onInterim('');
+        return;
+      }
+      // If the close customer is still actively speaking right now, wait a little longer so we never cut them off
+      if (options?.getLastForegroundAt) {
+        const lastAt = options.getLastForegroundAt();
+        if (lastAt > 0 && Date.now() - lastAt < 500) {
+          scheduleFlush(expectedInterim, 700);
+          return;
+        }
+        // Reject stale fragments that came from distant background chatter with no recent close voice
+        if (!hasRecentCloseVoice(silenceFlushMs + 1400)) {
+          lastInterim = '';
+          onInterim('');
+          return;
+        }
+      }
+      const toFlush = lastInterim;
+      try {
+        recognition.stop();
+      } catch {
+        // Fallback if stop fails
+      }
+      window.setTimeout(() => {
+        if (!manuallyStopped && lastInterim === toFlush && lastEmittedText !== toFlush) {
+          emitFinalOnce(toFlush);
+        }
+      }, 240);
+    }, delayMs);
+  };
+
   recognition.onresult = (event) => {
     clearFlushTimer();
+    // Ignore speaker echo & room voices while the AI receptionist is answering or finishing speech
+    if (options?.isBlocked?.()) {
+      lastInterim = '';
+      onInterim('');
+      return;
+    }
+
     let interim = '';
     for (let i = event.resultIndex; i < event.results.length; i++) {
       const result = event.results[i];
       const transcript = result[0]?.transcript ?? '';
       if (result.isFinal) {
-        if (transcript.trim()) {
+        if (transcript.trim() && hasRecentCloseVoice(2800)) {
           emitFinalOnce(transcript);
         }
       } else {
@@ -390,26 +466,24 @@ export function startSpeechRecognition(
       }
     }
     const cleanInterim = interim.trim();
+    if (!cleanInterim) {
+      lastInterim = '';
+      onInterim('');
+      return;
+    }
+    // Only keep & show interim words when accompanied by recent close customer voice
+    if (!hasRecentCloseVoice(1800)) {
+      lastInterim = '';
+      onInterim('');
+      return;
+    }
+
     lastInterim = cleanInterim;
     onInterim(interim);
 
-    // Trigger rapid end-of-utterance flush if guest stops speaking after >= 2 words
+    // Wait a comfortable pause after the customer finishes speaking before finalizing the turn
     if (cleanInterim.split(/\s+/).length >= 2 && cleanInterim.length >= 6) {
-      silenceFlushTimer = window.setTimeout(() => {
-        if (!manuallyStopped && lastInterim === cleanInterim) {
-          const toFlush = lastInterim;
-          try {
-            recognition.stop();
-          } catch {
-            // Fallback if stop fails
-          }
-          window.setTimeout(() => {
-            if (!manuallyStopped && lastInterim === toFlush && lastEmittedText !== toFlush) {
-              emitFinalOnce(toFlush);
-            }
-          }, 220);
-        }
-      }, 850);
+      scheduleFlush(cleanInterim, silenceFlushMs);
     }
   };
 
@@ -424,8 +498,15 @@ export function startSpeechRecognition(
   recognition.onend = () => {
     clearFlushTimer();
     if (!manuallyStopped) {
-      if (lastInterim.length >= 6 && lastInterim.split(/\s+/).length >= 2) {
+      if (
+        !options?.isBlocked?.() &&
+        lastInterim.length >= 6 &&
+        lastInterim.split(/\s+/).length >= 2 &&
+        hasRecentCloseVoice(2600)
+      ) {
         emitFinalOnce(lastInterim);
+      } else {
+        lastInterim = '';
       }
       try {
         recognition.start();

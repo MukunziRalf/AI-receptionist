@@ -18,7 +18,7 @@ import {
   type ProsodyMetrics,
 } from '../types/companion';
 import type { ReceptionistEmotionTag, VisemeCode } from '../utils/visemeEngine';
-import type { PortraitLandmarks } from '../utils/portraitAnimator';
+import type { PortraitLandmarks, ReceptionistPreset } from '../utils/portraitAnimator';
 import { ReservationNotificationToast } from './ReservationNotificationToast';
 import { ThreeHumanAvatarStage } from './ThreeHumanAvatarStage';
 
@@ -45,6 +45,7 @@ interface CustomerDeskViewProps {
   isAudioDriven?: boolean;
   externalArkitFrame: Record<string, number> | null;
   avatarMode: AvatarMode;
+  receptionistPreset?: ReceptionistPreset;
   portraitImageUrl: string | null;
   portraitLandmarks: PortraitLandmarks;
   portraitStripBg: boolean;
@@ -92,6 +93,7 @@ export const CustomerDeskView: React.FC<CustomerDeskViewProps> = ({
   isAudioDriven = false,
   externalArkitFrame,
   avatarMode,
+  receptionistPreset,
   portraitImageUrl,
   portraitLandmarks,
   portraitStripBg,
@@ -250,6 +252,7 @@ export const CustomerDeskView: React.FC<CustomerDeskViewProps> = ({
           isAudioDriven={isAudioDriven}
           externalArkitFrame={externalArkitFrame}
           avatarMode={avatarMode}
+          receptionistPreset={receptionistPreset}
           portraitImageUrl={portraitImageUrl}
           portraitLandmarks={portraitLandmarks}
           portraitStripBg={portraitStripBg}
